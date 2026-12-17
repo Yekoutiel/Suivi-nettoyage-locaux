@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Suivi des locaux</title>
+<style>
+:root{--navy:#12345A;--blue:#1D4E89;--pale:#EAF1F8;--bg:#F4F7FB;--ink:#24364B;--muted:#6B7C91;--line:#DCE5EF;--green:#16845B;--red:#C44747}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px Arial,sans-serif}
+header{background:var(--navy);color:white;padding:18px 24px;display:flex;justify-content:space-between;align-items:center}
+.brand{font-weight:700;font-size:20px}.sub{opacity:.8;font-size:12px;margin-top:4px}
+button,.btn{border:0;border-radius:8px;padding:10px 14px;background:var(--blue);color:white;cursor:pointer;font-weight:600}
+button.secondary{background:#E4EDF7;color:var(--navy)}button.danger{background:var(--red)}
+main{max-width:1250px;margin:24px auto;padding:0 18px}.panel,.card{background:white;border:1px solid var(--line);border-radius:13px;padding:20px;box-shadow:0 3px 12px #12345A0A}
+.login{max-width:430px;margin:8vh auto}.hidden{display:none!important}
+input,select,textarea{width:100%;padding:11px;border:1px solid var(--line);border-radius:8px;margin:6px 0 14px;font:inherit}
+label{font-size:13px;font-weight:700;color:var(--navy)}h1,h2,h3{color:var(--navy);margin-top:0}
+nav{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:18px}nav button{background:#DCE8F5;color:var(--navy)}nav button.active{background:var(--navy);color:white}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px;margin:16px 0}
+.stat{font-size:30px;font-weight:700;color:var(--navy)}.muted{color:var(--muted);font-size:13px}
+table{width:100%;border-collapse:collapse;margin-top:12px}th,td{text-align:left;padding:10px;border-bottom:1px solid var(--line);font-size:13px}th{background:var(--pale);color:var(--navy)}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.room{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:13px;border:1px solid var(--line);border-radius:10px;margin:8px 0}
+.pill{padding:5px 9px;border-radius:20px;background:var(--pale);color:var(--navy);font-size:12px}.good{color:var(--green)}.bad{color:var(--red)}
+@media(max-width:600px){header{padding:14px}.room{align-items:flex-start;flex-direction:column}table{display:block;overflow:auto}}
+</style></head><body>
+<header><div><div class="brand">SUIVI DES LOCAUX</div><div class="sub">Gestion des demandes et suivi quotidien</div></div><button id="logout" class="secondary hidden" onclick="logout()">Déconnexion</button></header>
+<main>
+<section id="login" class="panel login"><h2>Connexion</h2><p class="muted">Accédez à votre espace de travail.</p>
+<label>Identifiant</label><input id="username" autocomplete="username">
+<label>Mot de passe</label><input id="password" type="password" autocomplete="current-password">
+<button onclick="login()">Se connecter</button> <button class="secondary" onclick="forgot()">Mot de passe oublié</button><p id="loginMsg" class="muted"></p></section>
+<section id="app" class="hidden">
+<h2 id="welcome"></h2><nav id="tabs"></nav><div id="view"></div>
+</section></main>
+<script>
+let me=null,adminData=null;
+const $=id=>document.getElementById(id);
+async function api(url,opts={}){let r=await fetch(url,{credentials:'same-origin',...opts,headers:{...(opts.body instanceof FormData?{}:{'Content-Type':'application/json'}),...(opts.headers||{})}});let d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'Une erreur est survenue');return d}
+function msg(t){$('loginMsg').textContent=t}
+async function login(){try{let d=await api('/api/login',{method:'POST',body:JSON.stringify({username:$('username').value,password:$('password').value})});me=d.user;await boot()}catch(e){msg(e.message)}}
+async function forgot(){let email=prompt('Adresse e-mail associée au compte :');if(!email)return;try{let d=await api('/api/forgot',{method:'POST',body:JSON.stringify({email})});msg(d.message)}catch(e){msg(e.message)}}
+async function logout(){await api('/api/logout',{method:'POST'});location.reload()}
+async function boot(){let d=await api('/api/me');if(!d.user){$('login').classList.remove('hidden');return}me=d.user;$('login').classList.add('hidden');$('app').classList.remove('hidden');$('logout').classList.remove('hidden');$('welcome').textContent='Bonjour '+me.username;renderTabs();showTab(me.role==='admin'?'dashboard':'work')}
+function renderTabs(){let items=me.role==='admin'?[['dashboard','Tableau de bord'],['admin','Accès / Paramètres'],['history','Historique']]:[['work','Mon suivi quotidien']];$('tabs').innerHTML=items.map(([id,n])=>`<button data-tab="${id}" onclick="showTab('${id}')">${n}</button>`).join('')}
+function activate(id){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===id))}
+async function showTab(id){activate(id);try{if(id==='dashboard')await dashboard();if(id==='work')await work();if(id==='admin')await admin();if(id==='history')await history()}catch(e){$('view').innerHTML='<p class="bad">'+esc(e.message)+'</p>'}}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function dashboard(){let d=await api('/api/overview');$('view').innerHTML=`<div class="grid"><div class="card"><div class="muted">Locaux actifs</div><div class="stat">${d.rooms}</div></div><div class="card"><div class="muted">Agents actifs</div><div class="stat">${d.agents}</div></div></div><div class="panel"><h3>Suivi du jour</h3>${(d.today||[]).map(x=>`<span class="pill">${esc(x.status)} : ${x.n}</span> `).join('')||'Aucune saisie aujourd’hui.'}</div>`}
+async function work(){let d=await api('/api/overview');let rows=d.rooms||[];$('view').innerHTML=`<div class="panel"><h3>Mes locaux attribués</h3><p class="muted">Sélectionnez le résultat de votre passage pour chaque local.</p>${rows.length?rows.map(r=>`<div class="room"><div><b>${esc(r.code)} – ${esc(r.name)}</b><div class="muted">${esc(r.site)} · ${esc(r.area||'Sans secteur')} · ${esc(r.room_type)}</div></div><div><select id="s${r.id}"><option value="">À renseigner</option><option value="fait">Fait</option><option value="non_fait">Non fait</option><option value="anomalie">Anomalie</option></select><input id="c${r.id}" placeholder="Commentaire (facultatif)"><button onclick="saveWork(${r.id})">Enregistrer</button></div></div>`).join(''):'Aucun local ne vous est attribué pour le moment.'}</div>`}
+async function saveWork(id){let status=$('s'+id).value;if(!status){alert('Choisissez un statut.');return}try{await api('/api/work',{method:'POST',body:JSON.stringify({room_id:id,status,comment:$('c'+id).value})});alert('Suivi enregistré.')}catch(e){alert(e.message)}}
+async function admin(){adminData=await api('/api/admin/data');let d=adminData;$('view').innerHTML=`
+<div class="grid">
+<div class="panel"><h3>Ajouter un agent</h3><label>Identifiant</label><input id="au"><label>E-mail</label><input id="ae" type="email"><label>Mot de passe provisoire (10 caractères minimum)</label><input id="ap" type="password"><button onclick="addAgent()">Créer l'agent</button><p id="agentMsg" class="muted"></p></div>
+<div class="panel"><h3>Ajouter un site</h3><label>Nom du site</label><input id="sn"><button onclick="addSite()">Ajouter le site</button></div>
+<div class="panel"><h3>Ajouter un secteur</h3><label>Site</label><select id="asite">${d.sites.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select><label>Nom du secteur / étage</label><input id="an"><button onclick="addArea()">Ajouter</button></div>
+<div class="panel"><h3>Ajouter un local</h3><label>Site</label><select id="rsite">${d.sites.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select><label>Secteur</label><select id="rarea"><option value="">Aucun</option>${d.areas.map(a=>`<option value="${a.id}">${esc(a.site_name)} – ${esc(a.name)}</option>`).join('')}</select><label>Code</label><input id="rc"><label>Nom du local</label><input id="rn"><label>Type</label><select id="rt"><option>Chambre</option><option>Bureau</option><option>Box</option><option>Sanitaire</option><option>Autre</option></select><button onclick="addRoom()">Ajouter le local</button></div>
+<div class="panel"><h3>Affecter un local</h3><label>Agent</label><select id="xagent">${d.agents.map(a=>`<option value="${a.id}">${esc(a.username)}</option>`).join('')}</select><label>Local</label><select id="xroom">${d.rooms.map(r=>`<option value="${r.id}">${esc(r.site_name)} – ${esc(r.code)} ${esc(r.name)}</option>`).join('')}</select><button onclick="assign()">Affecter</button></div>
+<div class="panel"><h3>Import / export des locaux</h3><p class="muted">CSV UTF-8 avec colonnes : site, code, nom, secteur (facultatif), type (facultatif).</p><input id="csvfile" type="file" accept=".csv,text/csv"><button onclick="importCSV()">Importer le CSV</button> <a href="/api/admin/export/rooms.csv"><button class="secondary">Exporter les locaux</button></a><p id="importMsg" class="muted"></p></div>
+</div>
+<div class="panel"><h3>Agents</h3><table><tr><th>Identifiant</th><th>E-mail</th><th>Actif</th></tr>${d.agents.map(a=>`<tr><td>${esc(a.username)}</td><td>${esc(a.email||'')}</td><td>${a.active?'Oui':'Non'}</td></tr>`).join('')}</table></div>
+<div class="panel" style="margin-top:14px"><h3>Locaux enregistrés</h3><table><tr><th>Site</th><th>Secteur</th><th>Code</th><th>Nom</th><th>Type</th></tr>${d.rooms.map(r=>`<tr><td>${esc(r.site_name)}</td><td>${esc(r.area_name||'')}</td><td>${esc(r.code)}</td><td>${esc(r.name)}</td><td>${esc(r.room_type)}</td></tr>`).join('')}</table></div>
+<div class="panel" style="margin-top:14px"><h3>Affectations actuelles</h3><table><tr><th>Agent</th><th>Site</th><th>Local</th></tr>${d.assignments.map(a=>`<tr><td>${esc(a.username)}</td><td>${esc(a.site_name)}</td><td>${esc(a.code)} – ${esc(a.name)}</td></tr>`).join('')}</table></div>`}
+async function addAgent(){try{let d=await api('/api/admin/agents',{method:'POST',body:JSON.stringify({username:$('au').value,email:$('ae').value,password:$('ap').value})});$('agentMsg').textContent='Agent créé. Mot de passe provisoire : '+d.temporary_password;await admin()}catch(e){$('agentMsg').textContent=e.message}}
+async function addSite(){try{await api('/api/admin/sites',{method:'POST',body:JSON.stringify({name:$('sn').value})});await admin()}catch(e){alert(e.message)}}
+async function addArea(){try{await api('/api/admin/areas',{method:'POST',body:JSON.stringify({site_id:$('asite').value,name:$('an').value})});await admin()}catch(e){alert(e.message)}}
+async function addRoom(){try{await api('/api/admin/rooms',{method:'POST',body:JSON.stringify({site_id:$('rsite').value,area_id:$('rarea').value,code:$('rc').value,name:$('rn').value,room_type:$('rt').value})});await admin()}catch(e){alert(e.message)}}
+async function assign(){try{await api('/api/admin/assignments',{method:'POST',body:JSON.stringify({user_id:$('xagent').value,room_id:$('xroom').value})});await admin()}catch(e){alert(e.message)}}
+async function importCSV(){let f=$('csvfile').files[0];if(!f){alert('Choisissez un fichier CSV.');return}let fd=new FormData();fd.append('file',f);try{let d=await api('/api/admin/import/rooms',{method:'POST',body:fd});$('importMsg').textContent=`${d.imported} ligne(s) importée(s). ${d.errors.length} erreur(s). `+d.errors.join(' | ');await admin()}catch(e){$('importMsg').textContent=e.message}}
+async function history(){let d=await api('/api/admin/history');$('view').innerHTML=`<div class="panel"><h3>Historique récent (1 000 dernières saisies)</h3><table><tr><th>Date</th><th>Agent</th><th>Site</th><th>Local</th><th>Statut</th><th>Commentaire</th></tr>${d.rows.map(r=>`<tr><td>${esc(r.work_date)}</td><td>${esc(r.username)}</td><td>${esc(r.site_name)}</td><td>${esc(r.code)} – ${esc(r.name)}</td><td>${esc(r.status)}</td><td>${esc(r.comment)}</td></tr>`).join('')}</table></div>`}
+(async()=>{let p=new URLSearchParams(location.search),token=p.get('reset');if(token){let pw=prompt('Nouveau mot de passe (10 caractères minimum) :');if(pw){try{await api('/api/reset',{method:'POST',body:JSON.stringify({token,password:pw})});alert('Mot de passe modifié. Vous pouvez vous connecter.')}catch(e){alert(e.message)}}history.replaceState({},'',location.pathname)}await boot().catch(()=>{})})();
+</script></body></html>
