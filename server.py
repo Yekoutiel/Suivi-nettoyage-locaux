@@ -303,30 +303,39 @@ def assign_room():
 def import_rooms():
     f=request.files.get("file")
     if not f:return jsonify(error="Fichier manquant."),400
-    stream=io.StringIO(f.stream.read().decode("utf-8-sig"))
-    reader=csv.DictReader(stream)
-    required={"site","code","nom"}
-    if not reader.fieldnames or not required.issubset(set(x.strip().lower() for x in reader.fieldnames)):
-        return jsonify(error="Colonnes obligatoires : site, code, nom. Colonne facultative : secteur, type."),400
+    try:
+        text=f.stream.read().decode("utf-8-sig")
+        dialect=csv.Sniffer().sniff(text[:4096], delimiters=",;")
+        reader=csv.DictReader(io.StringIO(text),dialect=dialect)
+        required={"site","code","nom"}
+        if not reader.fieldnames or not required.issubset({x.strip().lower() for x in reader.fieldnames}):
+            return jsonify(error="Colonnes obligatoires : site, code, nom. Facultatives : secteur, type."),400
+        rows=list(reader)
+    except (UnicodeError,csv.Error) as e:
+        return jsonify(error="Fichier CSV UTF-8 invalide : "+str(e)[:120]),400
     count=0; errors=[]
     with db() as conn:
-        for line,row in enumerate(reader,2):
-            normalized={k.strip().lower(): (v or "").strip() for k,v in row.items() if k}
+        for line,row in enumerate(rows,2):
+            normalized={k.strip().lower():(v or "").strip() for k,v in row.items() if k}
+            if not all(normalized.get(k) for k in required):
+                errors.append(f"Ligne {line} : site, code ou nom manquant")
+                continue
             try:
-                site=conn.execute("INSERT INTO sites(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET name=EXCLUDED.name RETURNING id",
-                                  (normalized.get("site"),)).fetchone()["id"]
-                area_id=None
-                if normalized.get("secteur"):
-                    area_id=conn.execute("""INSERT INTO areas(site_id,name) VALUES(%s,%s)
-                      ON CONFLICT(site_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
-                      (site,normalized["secteur"])).fetchone()["id"]
-                conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type)
-                  VALUES(%s,%s,%s,%s,%s) ON CONFLICT(site_id,code) DO UPDATE
-                  SET area_id=EXCLUDED.area_id,name=EXCLUDED.name,room_type=EXCLUDED.room_type""",
-                  (site,area_id,normalized.get("code"),normalized.get("nom"),normalized.get("type") or "Chambre"))
+                with conn.transaction():
+                    site=conn.execute("INSERT INTO sites(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET name=EXCLUDED.name RETURNING id",(normalized["site"],)).fetchone()["id"]
+                    area_id=None
+                    if normalized.get("secteur"):
+                        area_id=conn.execute("""INSERT INTO areas(site_id,name) VALUES(%s,%s)
+                          ON CONFLICT(site_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
+                          (site,normalized["secteur"])).fetchone()["id"]
+                    conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type)
+                      VALUES(%s,%s,%s,%s,%s) ON CONFLICT(site_id,code) DO UPDATE
+                      SET area_id=EXCLUDED.area_id,name=EXCLUDED.name,room_type=EXCLUDED.room_type""",
+                      (site,area_id,normalized["code"],normalized["nom"],normalized.get("type") or "Local"))
                 count+=1
-            except Exception as e: errors.append(f"Ligne {line} : {str(e)[:120]}")
-    return jsonify(imported=count,errors=errors[:50])
+            except Exception as e:
+                errors.append(f"Ligne {line} : {str(e)[:120]}")
+    return jsonify(imported=count,errors=errors[:50],total_errors=len(errors))
 
 @app.get("/api/admin/export/rooms.csv")
 @admin_required
