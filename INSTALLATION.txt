@@ -1,0 +1,1 @@
+GHNE V4 : sauvegarder Neon avant déploiement. Remplacer server.py et static/index.html dans GitHub. Ajouter les deux modèles CSV au dossier static. Ne pas supprimer les données ni modifier les variables Render. Tester les imports et affectations sur un environnement de test avant utilisation réelle.
