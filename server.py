@@ -1,4 +1,4 @@
-import os, csv, io, secrets, smtplib
+import os, csv, io, secrets, smtplib, re
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from functools import wraps
@@ -65,6 +65,10 @@ def init_db():
     """
     with db() as conn:
         conn.execute(schema)
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS matricule TEXT")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS nom TEXT")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS prenom TEXT")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_matricule_unique ON users(matricule) WHERE matricule IS NOT NULL")
         admin_name = os.environ.get("ADMIN_USERNAME", "admin")
         admin_pass = os.environ.get("ADMIN_PASSWORD", "")
         admin_email = os.environ.get("ADMIN_EMAIL", "")
@@ -223,7 +227,7 @@ def admin_data():
     with db() as conn:
         sites=conn.execute("SELECT * FROM sites ORDER BY name").fetchall()
         areas=conn.execute("SELECT a.*,s.name site_name FROM areas a JOIN sites s ON s.id=a.site_id ORDER BY s.name,a.name").fetchall()
-        users=conn.execute("SELECT id,username,email,active,created_at FROM users WHERE role='agent' ORDER BY username").fetchall()
+        users=conn.execute("SELECT id,username,email,matricule,nom,prenom,active,created_at FROM users WHERE role='agent' ORDER BY username").fetchall()
         rooms=conn.execute("""SELECT r.*,s.name site_name,a.name area_name FROM rooms r
           JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id ORDER BY s.name,a.name,r.code""").fetchall()
         assignments=conn.execute("""SELECT x.id,x.user_id,x.room_id,u.username,r.code,r.name,s.name site_name
@@ -298,44 +302,83 @@ def assign_room():
           (d.get("user_id"),d.get("room_id"))).fetchone()
     return jsonify(assignment=row),201
 
+def parse_csv_upload():
+    f=request.files.get("file")
+    if not f or not (f.filename or "").lower().endswith(".csv"):
+        raise ValueError("Sélectionnez un fichier CSV.")
+    raw=f.read()
+    if len(raw)>3_000_000: raise ValueError("Fichier trop volumineux (3 Mo maximum).")
+    try:
+        text=raw.decode("utf-8-sig")
+        first=text.splitlines()[0] if text.splitlines() else ""
+        delimiter=";" if first.count(";")>first.count(",") else ","
+        reader=csv.DictReader(io.StringIO(text),delimiter=delimiter)
+        rows=[{(k or "").strip().lower():(v or "").strip() for k,v in row.items() if k} for row in reader]
+        return {(k or "").strip().lower() for k in (reader.fieldnames or [])},rows
+    except (UnicodeError,csv.Error,IndexError) as e:
+        raise ValueError("CSV invalide. Enregistrez le fichier en CSV UTF-8.") from e
+
 @app.post("/api/admin/import/rooms")
 @admin_required
 def import_rooms():
-    f=request.files.get("file")
-    if not f:return jsonify(error="Fichier manquant."),400
-    try:
-        text=f.stream.read().decode("utf-8-sig")
-        dialect=csv.Sniffer().sniff(text[:4096], delimiters=",;")
-        reader=csv.DictReader(io.StringIO(text),dialect=dialect)
-        required={"site","code","nom"}
-        if not reader.fieldnames or not required.issubset({x.strip().lower() for x in reader.fieldnames}):
-            return jsonify(error="Colonnes obligatoires : site, code, nom. Facultatives : secteur, type."),400
-        rows=list(reader)
-    except (UnicodeError,csv.Error) as e:
-        return jsonify(error="Fichier CSV UTF-8 invalide : "+str(e)[:120]),400
-    count=0; errors=[]
+    try: fields,rows=parse_csv_upload()
+    except ValueError as e: return jsonify(error=str(e)),400
+    if not {"site","code","nom"}.issubset(fields):
+        return jsonify(error="Colonnes attendues : site, code, nom. Facultatives : secteur, type."),400
+    count=0;errors=[]
     with db() as conn:
-        for line,row in enumerate(rows,2):
-            normalized={k.strip().lower():(v or "").strip() for k,v in row.items() if k}
-            if not all(normalized.get(k) for k in required):
-                errors.append(f"Ligne {line} : site, code ou nom manquant")
-                continue
+        for line,d in enumerate(rows,2):
+            if not all(d.get(k) for k in ("site","code","nom")):
+                errors.append(f"Ligne {line} : site, code ou nom manquant");continue
             try:
                 with conn.transaction():
-                    site=conn.execute("INSERT INTO sites(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET name=EXCLUDED.name RETURNING id",(normalized["site"],)).fetchone()["id"]
-                    area_id=None
-                    if normalized.get("secteur"):
-                        area_id=conn.execute("""INSERT INTO areas(site_id,name) VALUES(%s,%s)
-                          ON CONFLICT(site_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id""",
-                          (site,normalized["secteur"])).fetchone()["id"]
-                    conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type)
-                      VALUES(%s,%s,%s,%s,%s) ON CONFLICT(site_id,code) DO UPDATE
-                      SET area_id=EXCLUDED.area_id,name=EXCLUDED.name,room_type=EXCLUDED.room_type""",
-                      (site,area_id,normalized["code"],normalized["nom"],normalized.get("type") or "Local"))
+                    site=conn.execute("INSERT INTO sites(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET name=EXCLUDED.name RETURNING id",(d["site"],)).fetchone()["id"]
+                    area=None
+                    if d.get("secteur"):
+                        area=conn.execute("INSERT INTO areas(site_id,name) VALUES(%s,%s) ON CONFLICT(site_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id",(site,d["secteur"])).fetchone()["id"]
+                    conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type) VALUES(%s,%s,%s,%s,%s)
+                        ON CONFLICT(site_id,code) DO UPDATE SET area_id=EXCLUDED.area_id,name=EXCLUDED.name,room_type=EXCLUDED.room_type""",
+                        (site,area,d["code"],d["nom"],d.get("type") or "Local"))
                 count+=1
-            except Exception as e:
-                errors.append(f"Ligne {line} : {str(e)[:120]}")
+            except Exception as e: errors.append(f"Ligne {line} : {str(e)[:130]}")
     return jsonify(imported=count,errors=errors[:50],total_errors=len(errors))
+
+@app.post("/api/admin/import/agents")
+@admin_required
+def import_agents():
+    try: fields,rows=parse_csv_upload()
+    except ValueError as e: return jsonify(error=str(e)),400
+    if not {"matricule","nom","prenom","mail"}.issubset(fields):
+        return jsonify(error="Colonnes attendues : matricule, nom, prenom, mail."),400
+    if len(rows)>1000:return jsonify(error="Maximum 1 000 agents par import."),400
+    created=[];errors=[];seen=set()
+    with db() as conn:
+        for line,d in enumerate(rows,2):
+            mat,nom,prenom,mail=(d.get(k,"") for k in ("matricule","nom","prenom","mail"))
+            if not all((mat,nom,prenom,mail)) or not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+",mail):
+                errors.append(f"Ligne {line} : données manquantes ou e-mail invalide");continue
+            if mat in seen:errors.append(f"Ligne {line} : matricule répété");continue
+            seen.add(mat)
+            password=secrets.token_urlsafe(18)
+            try:
+                with conn.transaction():
+                    conn.execute("""INSERT INTO users(username,email,password_hash,role,matricule,nom,prenom)
+                        VALUES(%s,%s,%s,'agent',%s,%s,%s)""",
+                        (mat,mail,generate_password_hash(password),mat,nom,prenom))
+                created.append(dict(matricule=mat,nom=nom,prenom=prenom,mail=mail,identifiant=mat,mot_de_passe_provisoire=password))
+            except psycopg.errors.UniqueViolation:
+                errors.append(f"Ligne {line} : matricule ou e-mail déjà enregistré")
+    return jsonify(imported=len(created),created=created,errors=errors[:50],total_errors=len(errors))
+
+@app.get("/api/admin/export/agents.csv")
+@admin_required
+def export_agents():
+    with db() as conn:
+        rows=conn.execute("SELECT COALESCE(matricule,username) matricule,COALESCE(nom,'') nom,COALESCE(prenom,'') prenom,COALESCE(email,'') mail,active FROM users WHERE role='agent' ORDER BY nom,prenom,username").fetchall()
+    out=io.StringIO();w=csv.DictWriter(out,fieldnames=["matricule","nom","prenom","mail","active"],delimiter=";");w.writeheader()
+    for row in rows:w.writerow(row)
+    raw=io.BytesIO(("\\ufeff"+out.getvalue()).encode("utf-8"));raw.seek(0)
+    return send_file(raw,mimetype="text/csv",as_attachment=True,download_name="agents_ghne.csv")
 
 @app.get("/api/admin/export/rooms.csv")
 @admin_required
