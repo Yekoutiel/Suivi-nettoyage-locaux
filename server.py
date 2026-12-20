@@ -1,4 +1,4 @@
-import os, csv, io, secrets, smtplib, re
+import os, csv, io, secrets, smtplib, re, base64, hashlib, unicodedata
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from functools import wraps
@@ -19,6 +19,57 @@ app.config.update(
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+
+PROVISIONAL = os.environ.get("PROVISIONAL_PASSWORD", "1234567890")   # code provisoire commun à tous les agents
+MIN_PWD = 8                                                         # longueur minimale du code choisi par l'agent
+TODAY = "(NOW() AT TIME ZONE 'Europe/Paris')::date"                 # "aujourd'hui" à l'heure de Paris
+STATUSES = ("fait", "non_fait", "anomalie")
+CONS_KEYS = ("gel", "essuie", "papier")
+CONS_LABELS = {"gel": "Gel hydroalcoolique", "essuie": "Essuie-mains", "papier": "Papier toilette"}
+CONS_VALUES = ("change", "plein", "inexistant", "autre")
+
+# Les codes sont conservés chiffrés (pas en clair) pour que l'administrateur puisse les consulter.
+try:
+    from cryptography.fernet import Fernet
+    _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256((os.environ.get("CODES_KEY") or app.secret_key).encode()).digest()))
+except ImportError:
+    _fernet = None
+    app.logger.warning("Module 'cryptography' absent : la consultation des codes par l'administrateur est désactivée (pip install cryptography).")
+
+def enc(p):
+    return _fernet.encrypt(p.encode()).decode() if _fernet else None
+
+def dec(t):
+    if not t or not _fernet: return None
+    try: return _fernet.decrypt(t.encode()).decode()
+    except Exception: return None
+
+def norm(s):
+    """Majuscules sans accents, pour comparer des libellés."""
+    return "".join(c for c in unicodedata.normalize("NFD", str(s or "")) if unicodedata.category(c) != "Mn").strip().upper()
+
+def consumables_for(room_type):
+    """Consommables à contrôler selon le type de local."""
+    t = norm(room_type)
+    if "CIRCULATION" in t: return ["gel"]
+    if any(k in t for k in ("CHAMBRE", "SANITAIRE", "BOX")): return ["gel", "essuie", "papier"]
+    return []
+
+def set_password(conn, uid, password, must_change=False):
+    conn.execute("UPDATE users SET password_hash=%s,password_enc=%s,must_change=%s WHERE id=%s",
+                 (generate_password_hash(password), enc(password), must_change, uid))
+
+def next_matricule(conn):
+    conn.execute("SELECT pg_advisory_xact_lock(7001)")
+    n = conn.execute("SELECT COALESCE(MAX(SUBSTRING(matricule FROM 2)::int),0)+1 n FROM users WHERE matricule ~ '^A[0-9]+$'").fetchone()["n"]
+    return f"A{n:03d}"
+
+def csv_response(fields, rows, filename):
+    out = io.StringIO()
+    w = csv.DictWriter(out, fieldnames=fields, delimiter=";", extrasaction="ignore")
+    w.writeheader(); w.writerows(rows)
+    raw = io.BytesIO(("\ufeff" + out.getvalue()).encode("utf-8"))
+    return send_file(raw, mimetype="text/csv", as_attachment=True, download_name=filename)
 
 def db():
     if not DATABASE_URL:
@@ -65,22 +116,44 @@ def init_db():
     """
     with db() as conn:
         conn.execute(schema)
-        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS matricule TEXT")
-        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS nom TEXT")
-        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS prenom TEXT")
-        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS telephone TEXT")
-        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE")
-        conn.execute("ALTER TABLE rooms ADD COLUMN IF NOT EXISTS building TEXT NOT NULL DEFAULT ''")
-        conn.execute("ALTER TABLE rooms ADD COLUMN IF NOT EXISTS floor TEXT NOT NULL DEFAULT ''")
-        conn.execute("ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS gel_status TEXT NOT NULL DEFAULT ''")
-        conn.execute("ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS essuie_status TEXT NOT NULL DEFAULT ''")
-        conn.execute("ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS papier_status TEXT NOT NULL DEFAULT ''")
-        conn.execute("ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS gel_reason TEXT NOT NULL DEFAULT ''")
-        conn.execute("ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS essuie_reason TEXT NOT NULL DEFAULT ''")
-        conn.execute("ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS papier_reason TEXT NOT NULL DEFAULT ''")
-        conn.execute("ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS building_snapshot TEXT NOT NULL DEFAULT ''")
-        conn.execute("ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS floor_snapshot TEXT NOT NULL DEFAULT ''")
-        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_matricule_unique ON users(matricule) WHERE matricule IS NOT NULL")
+        for stmt in (
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS matricule TEXT",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS nom TEXT",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS prenom TEXT",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS telephone TEXT",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_enc TEXT",
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change BOOLEAN NOT NULL DEFAULT FALSE",
+            "CREATE UNIQUE INDEX IF NOT EXISTS users_matricule_unique ON users(matricule) WHERE matricule IS NOT NULL",
+            # locaux : bâtiment + étage, et unicité du code par (site, bâtiment, étage)
+            "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS building TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE rooms ADD COLUMN IF NOT EXISTS floor TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE rooms DROP CONSTRAINT IF EXISTS rooms_site_id_code_key",
+            "CREATE UNIQUE INDEX IF NOT EXISTS rooms_loc_code_unique ON rooms(site_id,building,floor,code)",
+            # historique : détail des consommables + copie du lieu (l'historique survit à la suppression d'un local)
+            "ALTER TABLE work_logs ALTER COLUMN room_id DROP NOT NULL",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS site_name TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS building TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS floor TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS area_name TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS room_type TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS room_code TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS gel TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS essuie TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS papier TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS gel_note TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS essuie_note TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS papier_note TEXT",
+            "CREATE INDEX IF NOT EXISTS work_logs_date_idx ON work_logs(work_date)",
+        ):
+            conn.execute(stmt)
+        fk = conn.execute("SELECT confdeltype FROM pg_constraint WHERE conname='work_logs_room_id_fkey'").fetchone()
+        if not fk or fk["confdeltype"] != "n":
+            conn.execute("ALTER TABLE work_logs DROP CONSTRAINT IF EXISTS work_logs_room_id_fkey")
+            conn.execute("ALTER TABLE work_logs ADD CONSTRAINT work_logs_room_id_fkey FOREIGN KEY(room_id) REFERENCES rooms(id) ON DELETE SET NULL")
+        # figer le lieu des anciennes interventions
+        conn.execute("""UPDATE work_logs w SET site_name=s.name,building=r.building,floor=r.floor,area_name=a.name,room_type=r.room_type,room_code=r.code
+          FROM rooms r JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
+          WHERE w.room_id=r.id AND w.site_name IS NULL""")
         admin_name = os.environ.get("ADMIN_USERNAME", "admin")
         admin_pass = os.environ.get("ADMIN_PASSWORD", "")
         admin_email = os.environ.get("ADMIN_EMAIL", "")
@@ -95,7 +168,7 @@ def current_user():
     uid = session.get("uid")
     if not uid: return None
     with db() as conn:
-        return conn.execute("SELECT id,username,email,role,active,matricule,nom,prenom,telephone,must_change_password FROM users WHERE id=%s", (uid,)).fetchone()
+        return conn.execute("SELECT id,username,email,role,active,matricule,nom,prenom,telephone,must_change FROM users WHERE id=%s", (uid,)).fetchone()
 
 def login_required(fn):
     @wraps(fn)
@@ -136,6 +209,7 @@ def send_reset_email(to_email, link):
 def index():
     return app.send_static_file("index.html")
 
+# ---------------------------------------------------------------- Authentification
 @app.get("/api/me")
 def me():
     u = current_user()
@@ -152,7 +226,7 @@ def login():
         return jsonify(error="Identifiant ou mot de passe incorrect."), 401
     session.clear()
     session["uid"] = u["id"]
-    return jsonify(ok=True, user={"id":u["id"],"username":u["username"],"role":u["role"],"must_change_password":bool(u.get("must_change_password",False))})
+    return jsonify(ok=True, user={"id":u["id"],"username":u["username"],"role":u["role"],"must_change":u["must_change"]})
 
 @app.post("/api/logout")
 @login_required
@@ -160,29 +234,50 @@ def logout():
     session.clear()
     return jsonify(ok=True)
 
+@app.post("/api/me/password")
+@login_required
+def change_my_password():
+    u = current_user(); d = request.get_json(force=True)
+    cur, new = d.get("current") or "", d.get("new") or ""
+    with db() as conn:
+        row = conn.execute("SELECT password_hash FROM users WHERE id=%s", (u["id"],)).fetchone()
+        if not check_password_hash(row["password_hash"], cur):
+            return jsonify(error="Le code actuel est incorrect."), 400
+        if len(new) < MIN_PWD:
+            return jsonify(error=f"Le nouveau code doit contenir au moins {MIN_PWD} caractères."), 400
+        if new == PROVISIONAL:
+            return jsonify(error="Choisissez un code différent du code provisoire."), 400
+        set_password(conn, u["id"], new, False)
+    return jsonify(ok=True)
+
 @app.post("/api/forgot")
 def forgot():
-    email = (request.get_json(force=True).get("email") or "").strip().lower()
-    # Réponse identique que le compte existe ou non.
-    with db() as conn:
-        u = conn.execute("SELECT id,email FROM users WHERE lower(email)=lower(%s) AND active=TRUE", (email,)).fetchone()
-        if u and u["email"]:
-            token = secrets.token_urlsafe(32)
-            conn.execute("INSERT INTO password_resets(user_id,token_hash,expires_at) VALUES(%s,%s,%s)",
-                         (u["id"], generate_password_hash(token), datetime.now(timezone.utc)+timedelta(minutes=30)))
-            base_url = os.environ.get("APP_BASE_URL", request.host_url.rstrip("/"))
-            link = f"{base_url}/?reset={token}"
-            try: send_reset_email(u["email"], link)
-            except Exception:
-                app.logger.exception("Échec de l'envoi du mail de réinitialisation")
-    return jsonify(message="Si cette adresse correspond à un compte actif, un e-mail de réinitialisation a été envoyé.")
+    d = request.get_json(force=True)
+    ident = (d.get("email") or d.get("identifier") or "").strip()
+    # Réponse identique que le compte existe ou non. L'agent peut saisir son e-mail ou son matricule.
+    if ident:
+        with db() as conn:
+            u = conn.execute("SELECT id,email FROM users WHERE (lower(email)=lower(%s) OR matricule=%s OR username=%s) AND active=TRUE",
+                             (ident, ident, ident)).fetchone()
+            if u and u["email"]:
+                token = secrets.token_urlsafe(32)
+                conn.execute("INSERT INTO password_resets(user_id,token_hash,expires_at) VALUES(%s,%s,%s)",
+                             (u["id"], generate_password_hash(token), datetime.now(timezone.utc)+timedelta(minutes=30)))
+                base_url = os.environ.get("APP_BASE_URL", request.host_url.rstrip("/"))
+                link = f"{base_url}/?reset={token}"
+                try: send_reset_email(u["email"], link)
+                except Exception:
+                    app.logger.exception("Échec de l'envoi du mail de réinitialisation")
+    return jsonify(message="Si ce compte existe et possède une adresse e-mail, un message de réinitialisation vient d'être envoyé.")
 
 @app.post("/api/reset")
 def reset_password():
     data = request.get_json(force=True)
     token, password = data.get("token",""), data.get("password","")
-    if len(password) < 10:
-        return jsonify(error="Le mot de passe doit contenir au moins 10 caractères."), 400
+    if len(password) < MIN_PWD:
+        return jsonify(error=f"Le code doit contenir au moins {MIN_PWD} caractères."), 400
+    if password == PROVISIONAL:
+        return jsonify(error="Choisissez un code différent du code provisoire."), 400
     with db() as conn:
         rows = conn.execute("""
           SELECT pr.*,u.id AS uid FROM password_resets pr JOIN users u ON u.id=pr.user_id
@@ -190,10 +285,16 @@ def reset_password():
         """).fetchall()
         match = next((r for r in rows if check_password_hash(r["token_hash"], token)), None)
         if not match: return jsonify(error="Lien invalide ou expiré."), 400
-        conn.execute("UPDATE users SET password_hash=%s WHERE id=%s",
-                     (generate_password_hash(password), match["uid"]))
+        set_password(conn, match["uid"], password, False)
         conn.execute("UPDATE password_resets SET used=TRUE WHERE id=%s", (match["id"],))
     return jsonify(ok=True)
+
+# ---------------------------------------------------------------- Vue d'ensemble / interventions
+def latest_today_sql():
+    """Dernière saisie du jour pour chaque (agent, local)."""
+    return f"""(SELECT DISTINCT ON (w.user_id,COALESCE(w.room_id,-w.id)) w.status,COALESCE(w.room_type,r.room_type,'') rtype
+        FROM work_logs w LEFT JOIN rooms r ON r.id=w.room_id WHERE w.work_date={TODAY}
+        ORDER BY w.user_id,COALESCE(w.room_id,-w.id),w.updated_at DESC) l"""
 
 @app.get("/api/overview")
 @login_required
@@ -203,80 +304,132 @@ def overview():
         if u["role"] == "admin":
             rooms = conn.execute("SELECT COUNT(*) n FROM rooms WHERE active=TRUE").fetchone()["n"]
             agents = conn.execute("SELECT COUNT(*) n FROM users WHERE role='agent' AND active=TRUE").fetchone()["n"]
-            logs = conn.execute("""WITH latest AS (SELECT DISTINCT ON (user_id,room_id) status FROM work_logs WHERE work_date=CURRENT_DATE ORDER BY user_id,room_id,updated_at DESC) SELECT status,COUNT(*) n FROM latest GROUP BY status""").fetchall()
-            return jsonify(role="admin", rooms=rooms, agents=agents, today=logs)
-        rows = conn.execute("""
+            logs = conn.execute(f"SELECT status,COUNT(*) n FROM {latest_today_sql()} GROUP BY status").fetchall()
+            ch = conn.execute(f"SELECT status,COUNT(*) n FROM {latest_today_sql()} WHERE upper(rtype) LIKE %s GROUP BY status", ("%CHAMBRE%",)).fetchall()
+            return jsonify(role="admin", rooms=rooms, agents=agents, today=logs, chambres=ch)
+        rows = conn.execute(f"""
           SELECT r.id,r.code,r.name,r.room_type,r.building,r.floor,s.name site,a.name area,
-            (SELECT status FROM work_logs w WHERE w.room_id=r.id AND w.user_id=%s AND w.work_date=CURRENT_DATE ORDER BY updated_at DESC LIMIT 1) status
+            l.status,l.comment,l.gel,l.essuie,l.papier,l.gel_note,l.essuie_note,l.papier_note,
+            to_char(l.updated_at AT TIME ZONE 'Europe/Paris','HH24:MI') done_at
           FROM assignments x JOIN rooms r ON r.id=x.room_id JOIN sites s ON s.id=r.site_id
           LEFT JOIN areas a ON a.id=r.area_id
+          LEFT JOIN LATERAL (SELECT * FROM work_logs w WHERE w.room_id=r.id AND w.user_id=%s AND w.work_date={TODAY}
+                             ORDER BY w.updated_at DESC LIMIT 1) l ON TRUE
           WHERE x.user_id=%s AND x.active=TRUE AND r.active=TRUE
-            AND NOT EXISTS (SELECT 1 FROM work_logs done WHERE done.room_id=r.id AND done.user_id=%s AND done.work_date=CURRENT_DATE AND done.status='fait')
-            ORDER BY s.name,r.building,r.floor,a.name,r.code
-        """, (u["id"],u["id"],u["id"])).fetchall()
-        today=conn.execute("SELECT status,COUNT(*) n FROM work_logs WHERE user_id=%s AND work_date=CURRENT_DATE GROUP BY status",(u["id"],)).fetchall()
-        activity=conn.execute("""SELECT w.status,w.comment,w.updated_at,r.code,r.name,r.room_type,s.name site,a.name zone
-          FROM work_logs w JOIN rooms r ON r.id=w.room_id JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
-          WHERE w.user_id=%s AND w.work_date=CURRENT_DATE ORDER BY w.updated_at DESC""",(u["id"],)).fetchall()
-        return jsonify(role="agent", rooms=rows, today=today, activity=activity)
+          ORDER BY s.name,r.building,r.floor,a.name,r.code
+        """, (u["id"],u["id"])).fetchall()
+        for r in rows: r["consumables"] = consumables_for(r["room_type"])
+        return jsonify(role="agent", rooms=rows)
 
 @app.post("/api/work")
 @login_required
 def save_work():
     u=current_user(); data=request.get_json(force=True)
-    room_id=data.get("room_id"); status=data.get("status")
-    if status not in ("fait","non_fait","anomalie"): return jsonify(error="Statut invalide."),400
-    comment=(data.get("comment") or "").strip()[:2000]
-    fields={k:(data.get(k) or "").strip()[:500] for k in ("gel_status","essuie_status","papier_status","gel_reason","essuie_reason","papier_reason")}
+    status=data.get("status")
+    try: room_id=int(data.get("room_id"))
+    except (TypeError,ValueError): return jsonify(error="Local invalide."),400
+    if status not in STATUSES:
+        return jsonify(error="Statut invalide."),400
     with db() as conn:
-        allowed=conn.execute("SELECT 1 FROM assignments WHERE user_id=%s AND room_id=%s AND active=TRUE",(u["id"],room_id)).fetchone()
-        if not allowed:return jsonify(error="Ce local ne vous est pas attribué."),403
-        room=conn.execute("SELECT building,floor FROM rooms WHERE id=%s",(room_id,)).fetchone()
-        conn.execute("""INSERT INTO work_logs(user_id,room_id,status,comment,gel_status,essuie_status,papier_status,gel_reason,essuie_reason,papier_reason,building_snapshot,floor_snapshot)
-          VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-          (u["id"],room_id,status,comment,fields["gel_status"],fields["essuie_status"],fields["papier_status"],fields["gel_reason"],fields["essuie_reason"],fields["papier_reason"],room["building"],room["floor"]))
+        allowed = conn.execute("SELECT 1 FROM assignments WHERE user_id=%s AND room_id=%s AND active=TRUE",
+                               (u["id"],room_id)).fetchone()
+        if u["role"]=="agent" and not allowed:
+            return jsonify(error="Ce local ne vous est pas attribué."),403
+        if u["role"]=="admin" and not allowed:
+            # L'administrateur peut enregistrer pour lui-même uniquement si une affectation existe.
+            return jsonify(error="Affectez ce local à un agent avant de saisir un suivi."),400
+        room=conn.execute("""SELECT r.code,r.building,r.floor,r.room_type,s.name site,a.name area FROM rooms r
+            JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id WHERE r.id=%s""",(room_id,)).fetchone()
+        if not room: return jsonify(error="Local introuvable."),404
+        cons={k:(None,None) for k in CONS_KEYS}
+        if status=="fait":
+            given=data.get("consumables") or {}
+            for k in consumables_for(room["room_type"]):
+                g=given.get(k) or {}; v=g.get("value"); note=(g.get("note") or "").strip()[:500]
+                if v not in CONS_VALUES:
+                    return jsonify(error=f"Indiquez si « {CONS_LABELS[k]} » a été changé."),400
+                if v=="autre" and not note:
+                    return jsonify(error=f"Précisez la raison pour « {CONS_LABELS[k]} »."),400
+                cons[k]=(v,note if v=="autre" else None)
+        conn.execute(f"""INSERT INTO work_logs(user_id,room_id,work_date,status,comment,site_name,building,floor,area_name,room_type,room_code,
+            gel,essuie,papier,gel_note,essuie_note,papier_note)
+          VALUES(%s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+          (u["id"],room_id,status,(data.get("comment") or "")[:2000],room["site"],room["building"],room["floor"],room["area"],
+           room["room_type"],room["code"],cons["gel"][0],cons["essuie"][0],cons["papier"][0],cons["gel"][1],cons["essuie"][1],cons["papier"][1]))
     return jsonify(ok=True)
 
+# ---------------------------------------------------------------- Données admin
 @app.get("/api/admin/data")
 @admin_required
 def admin_data():
     with db() as conn:
-        sites=conn.execute("SELECT * FROM sites WHERE active=TRUE ORDER BY name").fetchall()
-        areas=conn.execute("SELECT a.*,s.name site_name FROM areas a JOIN sites s ON s.id=a.site_id WHERE a.active=TRUE AND s.active=TRUE ORDER BY s.name,a.name").fetchall()
+        sites=conn.execute("SELECT * FROM sites ORDER BY name").fetchall()
+        areas=conn.execute("SELECT a.*,s.name site_name FROM areas a JOIN sites s ON s.id=a.site_id ORDER BY s.name,a.name").fetchall()
         users=conn.execute("SELECT id,username,email,matricule,nom,prenom,telephone,active,created_at FROM users WHERE role='agent' ORDER BY username").fetchall()
         rooms=conn.execute("""SELECT r.*,s.name site_name,a.name area_name FROM rooms r
-          JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id WHERE r.active=TRUE AND s.active=TRUE ORDER BY s.name,a.name,r.code""").fetchall()
-        assignments=conn.execute("""SELECT x.id,x.user_id,x.room_id,u.username,u.matricule,u.nom,u.prenom,r.code,r.name,r.building,r.floor,r.room_type,s.name site_name,r.area_id,a.name area_name
+          JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id ORDER BY s.name,r.building,r.floor,a.name,r.code""").fetchall()
+        assignments=conn.execute("""SELECT x.id,x.user_id,x.room_id,u.username,u.matricule,u.nom,u.prenom,r.code,r.name,r.room_type,r.building,r.floor,
+          s.name site_name,r.area_id,a.name area_name
           FROM assignments x JOIN users u ON u.id=x.user_id JOIN rooms r ON r.id=x.room_id
           JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id WHERE x.active=TRUE ORDER BY u.username,r.code""").fetchall()
     return jsonify(sites=sites,areas=areas,agents=users,rooms=rooms,assignments=assignments)
 
+# ---------------------------------------------------------------- Agents
 @app.post("/api/admin/agents")
 @admin_required
 def add_agent():
     d=request.get_json(force=True)
-    nom=(d.get("nom") or "").strip();prenom=(d.get("prenom") or "").strip()
-    if not nom or not prenom:return jsonify(error="Nom et prénom obligatoires."),400
-    password=d.get("password") or "1234567890"
-    with db() as conn:
-        last=conn.execute("SELECT COALESCE(MAX(CAST(SUBSTRING(matricule FROM 2) AS INTEGER)),0) n FROM users WHERE matricule ~ '^A[0-9]+$'").fetchone()["n"]
-        matricule=f"A{last+1:03d}"
-        try:
-            row=conn.execute("""INSERT INTO users(username,email,password_hash,role,matricule,nom,prenom,telephone,must_change_password)
-              VALUES(%s,%s,%s,'agent',%s,%s,%s,%s,TRUE) RETURNING id,username,email,matricule,nom,prenom""",
-              (matricule,(d.get("email") or "").strip() or None,generate_password_hash(password),matricule,nom,prenom,(d.get("telephone") or "").strip())).fetchone()
-        except psycopg.errors.UniqueViolation:return jsonify(error="Cette adresse e-mail existe déjà."),409
-    return jsonify(agent=row,temporary_password=password),201
+    nom,prenom=(d.get("nom") or "").strip(),(d.get("prenom") or "").strip()
+    email=(d.get("email") or "").strip() or None
+    if not nom or not prenom: return jsonify(error="Nom et prénom obligatoires."),400
+    if email and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",email): return jsonify(error="Adresse e-mail invalide."),400
+    try:
+        with db() as conn:
+            mat=next_matricule(conn)
+            row=conn.execute("""INSERT INTO users(username,email,password_hash,password_enc,must_change,role,matricule,nom,prenom,telephone)
+              VALUES(%s,%s,%s,%s,TRUE,'agent',%s,%s,%s,%s) RETURNING id,username,email,matricule,nom,prenom,telephone""",
+              (mat,email,generate_password_hash(PROVISIONAL),enc(PROVISIONAL),mat,nom,prenom,(d.get("telephone") or "").strip() or None)).fetchone()
+        return jsonify(agent=row,temporary_password=PROVISIONAL),201
+    except psycopg.errors.UniqueViolation:
+        return jsonify(error="Cette adresse e-mail existe déjà."),409
 
 @app.patch("/api/admin/agents/<int:uid>")
 @admin_required
 def edit_agent(uid):
     d=request.get_json(force=True)
-    with db() as conn:
-        conn.execute("UPDATE users SET active=%s,email=%s,nom=%s,prenom=%s,telephone=%s WHERE id=%s AND role='agent'",
-                     (bool(d.get("active",True)),(d.get("email") or "").strip() or None,(d.get("nom") or "").strip(),(d.get("prenom") or "").strip(),(d.get("telephone") or "").strip(),uid))
+    pw=d.get("password") or ""
+    if pw and len(pw)<MIN_PWD: return jsonify(error=f"Le code doit contenir au moins {MIN_PWD} caractères."),400
+    try:
+        with db() as conn:
+            cur=conn.execute("SELECT * FROM users WHERE id=%s AND role='agent'",(uid,)).fetchone()
+            if not cur: return jsonify(error="Agent introuvable."),404
+            pick=lambda k,old:((d.get(k) or "").strip() if k in d else (old or ""))
+            conn.execute("UPDATE users SET active=%s,email=%s,nom=%s,prenom=%s,telephone=%s WHERE id=%s",
+                (bool(d.get("active",cur["active"])),pick("email",cur["email"]) or None,pick("nom",cur["nom"]),pick("prenom",cur["prenom"]),pick("telephone",cur["telephone"]) or None,uid))
+            if pw: set_password(conn,uid,pw,False)
+    except psycopg.errors.UniqueViolation:
+        return jsonify(error="Cette adresse e-mail est déjà utilisée."),409
     return jsonify(ok=True)
 
+@app.post("/api/admin/agents/<int:uid>/reset-code")
+@admin_required
+def reset_agent_code(uid):
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM users WHERE id=%s AND role='agent'",(uid,)).fetchone():
+            return jsonify(error="Agent introuvable."),404
+        set_password(conn,uid,PROVISIONAL,True)
+    return jsonify(ok=True,temporary_password=PROVISIONAL)
+
+@app.get("/api/admin/agents/codes")
+@admin_required
+def agents_codes():
+    with db() as conn:
+        rows=conn.execute("""SELECT id,COALESCE(matricule,username) matricule,COALESCE(nom,'') nom,COALESCE(prenom,'') prenom,
+          password_enc,must_change,active FROM users WHERE role='agent' ORDER BY COALESCE(matricule,username)""").fetchall()
+    for r in rows: r["code"]=dec(r.pop("password_enc"))
+    return jsonify(rows=rows,available=_fernet is not None)
+
+# ---------------------------------------------------------------- Sites / zones / locaux
 @app.post("/api/admin/sites")
 @admin_required
 def add_site():
@@ -287,28 +440,62 @@ def add_site():
         return jsonify(site=row),201
     except psycopg.errors.UniqueViolation:return jsonify(error="Ce site existe déjà."),409
 
+@app.delete("/api/admin/sites/<int:sid>")
+@admin_required
+def delete_site(sid):
+    with db() as conn:   # supprime aussi les zones, locaux et affectations du site ; l'historique est conservé
+        conn.execute("DELETE FROM sites WHERE id=%s",(sid,))
+    return jsonify(ok=True)
+
 @app.post("/api/admin/areas")
 @admin_required
 def add_area():
     d=request.get_json(force=True)
-    with db() as conn:
-        row=conn.execute("INSERT INTO areas(site_id,name) VALUES(%s,%s) RETURNING *",
-                         (d.get("site_id"),(d.get("name") or "").strip())).fetchone()
-    return jsonify(area=row),201
+    name=(d.get("name") or "").strip()
+    if not name: return jsonify(error="Nom obligatoire."),400
+    try:
+        with db() as conn:
+            row=conn.execute("INSERT INTO areas(site_id,name) VALUES(%s,%s) RETURNING *",(d.get("site_id"),name)).fetchone()
+        return jsonify(area=row),201
+    except psycopg.errors.UniqueViolation:return jsonify(error="Cette zone existe déjà sur ce site."),409
+
+@app.delete("/api/admin/areas/<int:aid>")
+@admin_required
+def delete_area(aid):
+    with db() as conn: conn.execute("DELETE FROM areas WHERE id=%s",(aid,))   # les locaux de la zone restent, sans zone
+    return jsonify(ok=True)
 
 @app.post("/api/admin/rooms")
 @admin_required
 def add_room():
     d=request.get_json(force=True)
+    code=(d.get("code") or "").strip()
+    if not code: return jsonify(error="Le numéro / nom du local est obligatoire."),400
     try:
         with db() as conn:
-            row=conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type,building,floor)
+            row=conn.execute("""INSERT INTO rooms(site_id,area_id,building,floor,code,name,room_type)
               VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
-              (d.get("site_id"),d.get("area_id") or None,(d.get("code") or "").strip(),
-               (d.get("name") or "").strip(),(d.get("room_type") or "Chambre").strip(),(d.get("building") or "").strip(),(d.get("floor") or "").strip())).fetchone()
+              (d.get("site_id"),d.get("area_id") or None,(d.get("building") or "").strip(),(d.get("floor") or "").strip(),code,
+               (d.get("name") or "").strip() or code,((d.get("room_type") or "CHAMBRES").strip().upper()))).fetchone()
         return jsonify(room=row),201
-    except psycopg.errors.UniqueViolation:return jsonify(error="Ce code existe déjà sur ce site."),409
+    except psycopg.errors.UniqueViolation:return jsonify(error="Ce local existe déjà (même site, bâtiment, étage et numéro)."),409
 
+@app.delete("/api/admin/rooms/<int:rid>")
+@admin_required
+def delete_room(rid):
+    with db() as conn: conn.execute("DELETE FROM rooms WHERE id=%s",(rid,))
+    return jsonify(ok=True)
+
+@app.post("/api/admin/rooms/delete")
+@admin_required
+def delete_rooms():
+    try: ids=[int(x) for x in request.get_json(force=True).get("ids",[])]
+    except (TypeError,ValueError): return jsonify(error="Sélection invalide."),400
+    if not ids: return jsonify(error="Aucun local sélectionné."),400
+    with db() as conn: conn.execute("DELETE FROM rooms WHERE id=ANY(%s)",(ids,))
+    return jsonify(ok=True,deleted=len(ids))
+
+# ---------------------------------------------------------------- Affectations
 @app.post("/api/admin/assignments")
 @admin_required
 def assign_room():
@@ -319,6 +506,11 @@ def assign_room():
           (d.get("user_id"),d.get("room_id"))).fetchone()
     return jsonify(assignment=row),201
 
+@app.delete("/api/admin/assignments/<int:aid>")
+@admin_required
+def unassign(aid):
+    with db() as conn: conn.execute("DELETE FROM assignments WHERE id=%s",(aid,))
+    return jsonify(ok=True)
 
 @app.post("/api/admin/assignments/bulk")
 @admin_required
@@ -336,38 +528,23 @@ def assign_bulk():
             conn.execute("INSERT INTO assignments(user_id,room_id) VALUES(%s,%s) ON CONFLICT(user_id,room_id) DO UPDATE SET active=TRUE",(uid,rid))
     return jsonify(ok=True,assigned=len(ids))
 
-@app.get("/api/admin/export/assignments.csv")
-@admin_required
-def export_assignments():
-    with db() as conn:
-        rows=conn.execute("""SELECT COALESCE(u.matricule,u.username) matricule,COALESCE(u.nom,'') nom,COALESCE(u.prenom,'') prenom,
-          s.name site,r.building batiment,r.floor etage,COALESCE(a.name,'') zone,r.room_type type_local,r.code code_local,r.name nom_local
-          FROM assignments x JOIN users u ON u.id=x.user_id JOIN rooms r ON r.id=x.room_id
-          JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
-          WHERE x.active=TRUE ORDER BY u.username,s.name,a.name,r.code""").fetchall()
-    out=io.StringIO();fields=["matricule","nom","prenom","site","batiment","etage","zone","type_local","code_local","nom_local"]
-    writer=csv.DictWriter(out,fieldnames=fields,delimiter=";");writer.writeheader();writer.writerows(rows)
-    raw=io.BytesIO(("\ufeff"+out.getvalue()).encode("utf-8"));raw.seek(0)
-    return send_file(raw,mimetype="text/csv",as_attachment=True,download_name="affectations_ghne.csv")
+# ---------------------------------------------------------------- CSV : modèles, imports, exports
+TEMPLATES={
+    "agents":(["matricule","nom","prenom","telephone","mail"],"modele_agents.csv"),
+    "locaux":(["site","etage","batiment","zone","type_local","numero"],"modele_locaux.csv"),
+    "affectations":(["matricule","nom","prenom","site","batiment","etage","zone","type_local","numero"],"modele_affectations.csv"),
+}
 
-@app.post("/api/admin/import/assignments")
+@app.get("/api/admin/templates/<name>.csv")
 @admin_required
-def import_assignments():
-    try:fields,rows=parse_csv_upload()
-    except ValueError as e:return jsonify(error=str(e)),400
-    if not {"matricule","site","code_local"}.issubset(fields):return jsonify(error="Colonnes requises : matricule, nom, prenom, site, batiment, etage, zone, type_local, code_local."),400
-    if len(rows)>1000:return jsonify(error="Maximum 1 000 affectations par import."),400
-    count=0;errors=[]
-    with db() as conn:
-        for line,d in enumerate(rows,2):
-            u=conn.execute("SELECT id FROM users WHERE (matricule=%s OR username=%s) AND role='agent'",(d.get('matricule'),d.get('matricule'))).fetchone()
-            r=conn.execute("""SELECT r.id FROM rooms r JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
-              WHERE s.name=%s AND r.code=%s AND (%s='' OR r.building=%s) AND (%s='' OR r.floor=%s) AND (%s='' OR a.name=%s) AND (%s='' OR r.room_type=%s)""",
-              (d.get('site'),d.get('code_local'),d.get('batiment',''),d.get('batiment',''),d.get('etage',''),d.get('etage',''),d.get('zone',''),d.get('zone',''),d.get('type_local',''),d.get('type_local',''))).fetchone()
-            if not u or not r:errors.append(f"Ligne {line} : agent ou local introuvable (vérifiez le Code local et ses caractéristiques)");continue
-            conn.execute("INSERT INTO assignments(user_id,room_id) VALUES(%s,%s) ON CONFLICT(user_id,room_id) DO UPDATE SET active=TRUE",(u['id'],r['id']))
-            count+=1
-    return jsonify(imported=count,errors=errors[:50],total_errors=len(errors))
+def template_csv(name):
+    if name not in TEMPLATES: return jsonify(error="Modèle inconnu."),404
+    fields,fn=TEMPLATES[name]
+    return csv_response(fields,[],fn)
+
+HEADER_ALIASES={"type":"type_local","type_de_local":"type_local","typelocal":"type_local","secteur":"zone","code":"numero","local":"numero",
+    "code_local":"numero","numero_local":"numero","email":"mail","e_mail":"mail","adresse_mail":"mail","adresse_e_mail":"mail",
+    "tel":"telephone","telephone_portable":"telephone","phone":"telephone","immeuble":"batiment","niveau":"etage"}
 
 def parse_csv_upload():
     f=request.files.get("file")
@@ -376,216 +553,195 @@ def parse_csv_upload():
     raw=f.read()
     if len(raw)>3_000_000: raise ValueError("Fichier trop volumineux (3 Mo maximum).")
     try:
-        text=raw.decode("utf-8-sig")
-        first=text.splitlines()[0] if text.splitlines() else ""
-        delimiter=";" if first.count(";")>first.count(",") else ","
+        try: text=raw.decode("utf-8-sig")
+        except UnicodeDecodeError: text=raw.decode("cp1252")      # CSV enregistré depuis Excel
+        lines=text.splitlines()
+        first=lines[0] if lines else ""
+        delimiter=";" if first.count(";")>=first.count(",") else ","
         reader=csv.DictReader(io.StringIO(text),delimiter=delimiter)
-        rows=[{(k or "").strip().lower():(v or "").strip() for k,v in row.items() if k} for row in reader]
-        return {(k or "").strip().lower() for k in (reader.fieldnames or [])},rows
+        def key(k):
+            k=re.sub(r"[^a-z0-9]+","_",norm(k).lower()).strip("_")
+            return HEADER_ALIASES.get(k,k)
+        rows=[{key(k):(v or "").strip() for k,v in row.items() if k} for row in reader]
+        rows=[r for r in rows if any(r.values())]
+        return {key(k) for k in (reader.fieldnames or []) if k},rows
     except (UnicodeError,csv.Error,IndexError) as e:
         raise ValueError("CSV invalide. Enregistrez le fichier en CSV UTF-8.") from e
+
+def get_site(conn,name):
+    r=conn.execute("SELECT id FROM sites WHERE lower(name)=lower(%s)",(name,)).fetchone()
+    return r["id"] if r else conn.execute("INSERT INTO sites(name) VALUES(%s) RETURNING id",(name,)).fetchone()["id"]
+
+def get_area(conn,site_id,name):
+    r=conn.execute("SELECT id FROM areas WHERE site_id=%s AND lower(name)=lower(%s)",(site_id,name)).fetchone()
+    return r["id"] if r else conn.execute("INSERT INTO areas(site_id,name) VALUES(%s,%s) RETURNING id",(site_id,name)).fetchone()["id"]
 
 @app.post("/api/admin/import/rooms")
 @admin_required
 def import_rooms():
     try: fields,rows=parse_csv_upload()
     except ValueError as e: return jsonify(error=str(e)),400
-    if not {"site","code_local","nom"}.issubset(fields) and not {"site","code","nom"}.issubset(fields):
-        return jsonify(error="Colonnes attendues : site, code_local, nom, batiment, etage, zone, type_local."),400
-    count=0;errors=[]
+    if not {"site","type_local"}.issubset(fields):
+        return jsonify(error="Colonnes attendues : site, etage, batiment, zone, type_local (facultatif : numero)."),400
+    if len(rows)>5000:return jsonify(error="Maximum 5 000 locaux par import."),400
+    count=0;errors=[];rank={}
     with db() as conn:
         for line,d in enumerate(rows,2):
-            code=d.get("code_local") or d.get("code")
-            if not all((d.get("site"),code,d.get("nom"))):
-                errors.append(f"Ligne {line} : site, code_local ou nom manquant");continue
+            if not d.get("site") or not d.get("type_local"):
+                errors.append(f"Ligne {line} : site ou type de local manquant");continue
+            typ=d["type_local"].strip().upper(); bat=d.get("batiment",""); et=d.get("etage",""); zone=d.get("zone","")
+            # sans numéro, les locaux identiques sont numérotés dans l'ordre du fichier (CHAMBRES 1, CHAMBRES 2…)
+            gk=(d["site"].lower(),bat.lower(),et.lower(),zone.lower(),typ)
+            rank[gk]=rank.get(gk,0)+1
+            label=d.get("numero") or f"{typ} {rank[gk]}"
             try:
                 with conn.transaction():
-                    site=conn.execute("INSERT INTO sites(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET name=EXCLUDED.name RETURNING id",(d["site"],)).fetchone()["id"]
-                    area=None
-                    zone_name=d.get("zone") or d.get("secteur") or ""
-                    if zone_name:
-                        area=conn.execute("INSERT INTO areas(site_id,name) VALUES(%s,%s) ON CONFLICT(site_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id",(site,zone_name)).fetchone()["id"]
-                    conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type,building,floor) VALUES(%s,%s,%s,%s,%s,%s,%s)
-                        ON CONFLICT(site_id,code) DO UPDATE SET area_id=EXCLUDED.area_id,name=EXCLUDED.name,room_type=EXCLUDED.room_type,building=EXCLUDED.building,floor=EXCLUDED.floor""",
-                        (site,area,code,d["nom"],d.get("type_local") or d.get("type") or "Local",d.get("batiment") or d.get("bâtiment") or "",d.get("etage") or d.get("étage") or ""))
+                    site=get_site(conn,d["site"])
+                    area=get_area(conn,site,zone) if zone else None
+                    conn.execute("""INSERT INTO rooms(site_id,area_id,building,floor,code,name,room_type) VALUES(%s,%s,%s,%s,%s,%s,%s)
+                        ON CONFLICT(site_id,building,floor,code) DO UPDATE SET area_id=EXCLUDED.area_id,name=EXCLUDED.name,room_type=EXCLUDED.room_type,active=TRUE""",
+                        (site,area,bat,et,label,label,typ))
                 count+=1
             except Exception as e: errors.append(f"Ligne {line} : {str(e)[:130]}")
     return jsonify(imported=count,errors=errors[:50],total_errors=len(errors))
+
+@app.get("/api/admin/export/rooms.csv")
+@admin_required
+def export_rooms():
+    with db() as conn:
+        rows=conn.execute("""SELECT s.name site,r.floor etage,r.building batiment,COALESCE(a.name,'') zone,r.room_type type_local,r.code numero
+          FROM rooms r JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id ORDER BY s.name,r.building,r.floor,a.name,r.code""").fetchall()
+    return csv_response(TEMPLATES["locaux"][0],rows,"locaux.csv")
 
 @app.post("/api/admin/import/agents")
 @admin_required
 def import_agents():
     try: fields,rows=parse_csv_upload()
     except ValueError as e: return jsonify(error=str(e)),400
-    if not {"matricule","nom","prenom","mail"}.issubset(fields):
-        return jsonify(error="Colonnes attendues : matricule, nom, prenom, mail."),400
+    if not {"nom","prenom"}.issubset(fields):
+        return jsonify(error="Colonnes attendues : nom, prenom, telephone, mail (le matricule est généré automatiquement)."),400
     if len(rows)>1000:return jsonify(error="Maximum 1 000 agents par import."),400
-    created=[];errors=[];seen=set()
+    created=[];errors=[]
+    ph,pe=generate_password_hash(PROVISIONAL),enc(PROVISIONAL)      # même code provisoire pour tous
     with db() as conn:
         for line,d in enumerate(rows,2):
-            mat,nom,prenom,mail=(d.get(k,"") for k in ("matricule","nom","prenom","mail"))
-            if not all((mat,nom,prenom,mail)) or not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+",mail):
-                errors.append(f"Ligne {line} : données manquantes ou e-mail invalide");continue
-            if mat in seen:errors.append(f"Ligne {line} : matricule répété");continue
-            seen.add(mat)
-            password=secrets.token_urlsafe(18)
+            nom,prenom,mail,tel=(d.get(k,"") for k in ("nom","prenom","mail","telephone"))
+            if not nom or not prenom or (mail and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+",mail)):
+                errors.append(f"Ligne {line} : nom/prénom manquant ou e-mail invalide");continue
             try:
                 with conn.transaction():
-                    conn.execute("""INSERT INTO users(username,email,password_hash,role,matricule,nom,prenom)
-                        VALUES(%s,%s,%s,'agent',%s,%s,%s)""",
-                        (mat,mail,generate_password_hash(password),mat,nom,prenom))
-                created.append(dict(matricule=mat,nom=nom,prenom=prenom,mail=mail,identifiant=mat,mot_de_passe_provisoire=password))
+                    mat=next_matricule(conn)
+                    conn.execute("""INSERT INTO users(username,email,password_hash,password_enc,must_change,role,matricule,nom,prenom,telephone)
+                        VALUES(%s,%s,%s,%s,TRUE,'agent',%s,%s,%s,%s)""",(mat,mail or None,ph,pe,mat,nom,prenom,tel or None))
+                created.append(dict(matricule=mat,nom=nom,prenom=prenom,telephone=tel,mail=mail,identifiant=mat,mot_de_passe_provisoire=PROVISIONAL))
             except psycopg.errors.UniqueViolation:
-                errors.append(f"Ligne {line} : matricule ou e-mail déjà enregistré")
+                errors.append(f"Ligne {line} : e-mail déjà enregistré")
     return jsonify(imported=len(created),created=created,errors=errors[:50],total_errors=len(errors))
 
 @app.get("/api/admin/export/agents.csv")
 @admin_required
 def export_agents():
     with db() as conn:
-        rows=conn.execute("SELECT COALESCE(matricule,username) matricule,COALESCE(nom,'') nom,COALESCE(prenom,'') prenom,COALESCE(email,'') mail,active FROM users WHERE role='agent' ORDER BY nom,prenom,username").fetchall()
-    out=io.StringIO();w=csv.DictWriter(out,fieldnames=["matricule","nom","prenom","mail","active"],delimiter=";");w.writeheader()
-    for row in rows:w.writerow(row)
-    raw=io.BytesIO(("\\ufeff"+out.getvalue()).encode("utf-8"));raw.seek(0)
-    return send_file(raw,mimetype="text/csv",as_attachment=True,download_name="agents_ghne.csv")
+        rows=conn.execute("""SELECT COALESCE(matricule,username) matricule,COALESCE(nom,'') nom,COALESCE(prenom,'') prenom,
+          COALESCE(telephone,'') telephone,COALESCE(email,'') mail FROM users WHERE role='agent' ORDER BY COALESCE(matricule,username)""").fetchall()
+    return csv_response(["matricule","nom","prenom","telephone","mail"],rows,"agents.csv")
 
-@app.get("/api/admin/export/rooms.csv")
+@app.post("/api/admin/import/assignments")
 @admin_required
-def export_rooms():
+def import_assignments():
+    try:fields,rows=parse_csv_upload()
+    except ValueError as e:return jsonify(error=str(e)),400
+    if not {"matricule","site","type_local"}.issubset(fields):
+        return jsonify(error="Colonnes attendues : matricule, nom, prenom, site, batiment, etage, zone, type_local (facultatif : numero)."),400
+    if len(rows)>5000:return jsonify(error="Maximum 5 000 lignes par import."),400
+    count=0;rooms_n=0;errors=[]
     with db() as conn:
-        rows=conn.execute("""SELECT s.name site,r.building batiment,r.floor etage,COALESCE(a.name,'') zone,r.room_type type_local,r.code code_local,r.name nom
-          FROM rooms r JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id WHERE r.active=TRUE ORDER BY s.name,r.building,r.floor,a.name,r.code""").fetchall()
-    out=io.StringIO(); w=csv.DictWriter(out,fieldnames=["site","batiment","etage","zone","type_local","code_local","nom"]);w.writeheader()
-    for r in rows:w.writerow(r)
-    raw=io.BytesIO(("\ufeff"+out.getvalue()).encode("utf-8"));raw.seek(0)
-    return send_file(raw,mimetype="text/csv",as_attachment=True,download_name="locaux.csv")
+        for line,d in enumerate(rows,2):
+            u=conn.execute("SELECT id FROM users WHERE (matricule=%s OR username=%s) AND role='agent' AND active=TRUE",(d.get('matricule'),d.get('matricule'))).fetchone()
+            if not u:errors.append(f"Ligne {line} : matricule « {d.get('matricule','')} » introuvable");continue
+            q="""SELECT r.id FROM rooms r JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
+                 WHERE r.active=TRUE AND lower(s.name)=lower(%s) AND upper(r.room_type)=%s"""
+            p=[d.get("site",""),d.get("type_local","").upper()]
+            for col,sql in (("batiment","lower(r.building)=lower(%s)"),("etage","lower(r.floor)=lower(%s)"),("zone","lower(a.name)=lower(%s)"),("numero","lower(r.code)=lower(%s)")):
+                if d.get(col): q+=" AND "+sql;p.append(d[col])
+            found=conn.execute(q,p).fetchall()
+            if not found:errors.append(f"Ligne {line} : aucun local ne correspond (site, bâtiment, étage, zone, type)");continue
+            for r in found:
+                conn.execute("INSERT INTO assignments(user_id,room_id) VALUES(%s,%s) ON CONFLICT(user_id,room_id) DO UPDATE SET active=TRUE",(u['id'],r['id']))
+            count+=1;rooms_n+=len(found)
+    return jsonify(imported=count,rooms=rooms_n,errors=errors[:50],total_errors=len(errors))
 
-@app.get("/api/history")
-@login_required
-def agent_history():
-    u=current_user()
+@app.get("/api/admin/export/assignments.csv")
+@admin_required
+def export_assignments():
     with db() as conn:
-        rows=conn.execute("""SELECT w.id,w.work_date,w.status,w.comment,w.updated_at,u.username,u.matricule,u.nom,u.prenom,r.code,r.name,r.room_type,s.name site_name,r.building,COALESCE(NULLIF(w.floor_snapshot,''),r.floor) floor,a.name zone,w.gel_status,w.essuie_status,w.papier_status,w.gel_reason,w.essuie_reason,w.papier_reason
-          FROM work_logs w JOIN users u ON u.id=w.user_id JOIN rooms r ON r.id=w.room_id JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
-          WHERE w.user_id=%s AND (%s='' OR concat_ws(' ',w.work_date::text,u.matricule,u.nom,u.prenom,r.code,r.name,r.room_type,s.name,r.building,r.floor,a.name,w.status,w.comment) ILIKE %s)
-          ORDER BY w.updated_at DESC LIMIT 3000""",(u["id"],(request.args.get("q") or "").strip(),f"%{(request.args.get('q') or '').strip()}%")).fetchall()
-    return jsonify(rows=rows)
+        rows=conn.execute("""SELECT COALESCE(u.matricule,u.username) matricule,COALESCE(u.nom,'') nom,COALESCE(u.prenom,'') prenom,
+          s.name site,r.building batiment,r.floor etage,COALESCE(a.name,'') zone,r.room_type type_local,r.code numero
+          FROM assignments x JOIN users u ON u.id=x.user_id JOIN rooms r ON r.id=x.room_id
+          JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
+          WHERE x.active=TRUE ORDER BY u.matricule,s.name,r.building,r.floor,a.name,r.code""").fetchall()
+    return csv_response(TEMPLATES["affectations"][0],rows,"affectations.csv")
+
+# ---------------------------------------------------------------- Historique & statistiques
+DATE_RE=re.compile(r"\d{4}-\d{2}-\d{2}")
 
 @app.get("/api/admin/history")
 @admin_required
 def history():
-    q=(request.args.get("q") or "").strip()
+    a=request.args
+    day,dfrom,dto=a.get("day",""),a.get("date_from",""),a.get("date_to","")
+    where=[];params=[]
+    if day=="today": where.append(f"w.work_date={TODAY}")
+    elif DATE_RE.fullmatch(day): where.append("w.work_date=%s");params.append(day)
+    if DATE_RE.fullmatch(dfrom): where.append("w.work_date>=%s");params.append(dfrom)
+    if DATE_RE.fullmatch(dto): where.append("w.work_date<=%s");params.append(dto)
+    inner="SELECT w.* FROM work_logs w"+(" WHERE "+" AND ".join(where) if where else "")
+    if a.get("latest")=="1":   # dernière saisie de chaque local, par agent et par jour
+        inner+=" ORDER BY w.id"
+        inner=f"""SELECT DISTINCT ON (x.user_id,COALESCE(x.room_id,-x.id),x.work_date) x.* FROM ({inner}) x
+                  ORDER BY x.user_id,COALESCE(x.room_id,-x.id),x.work_date,x.updated_at DESC"""
+    outer=[];op=[]
+    if a.get("status") in STATUSES: outer.append("w.status=%s");op.append(a["status"])
+    if a.get("type"): outer.append("upper(COALESCE(w.room_type,r.room_type,'')) LIKE %s");op.append("%"+norm(a["type"])+"%")
+    try: limit=min(int(a.get("limit","5000")),20000)
+    except ValueError: limit=5000
+    sql=f"""SELECT to_char(w.updated_at AT TIME ZONE 'Europe/Paris','DD/MM/YYYY HH24:MI') validated_at,
+        to_char(w.work_date,'DD/MM/YYYY') work_date,COALESCE(u.matricule,u.username) matricule,COALESCE(u.nom,'') nom,COALESCE(u.prenom,'') prenom,
+        COALESCE(w.site_name,s.name,'') site,COALESCE(w.building,r.building,'') building,COALESCE(w.floor,r.floor,'') floor,
+        COALESCE(w.area_name,a.name,'') zone,COALESCE(w.room_type,r.room_type,'') room_type,COALESCE(w.room_code,r.code,'') room_code,
+        w.status,COALESCE(w.comment,'') comment,w.gel,w.essuie,w.papier,w.gel_note,w.essuie_note,w.papier_note
+        FROM ({inner}) w JOIN users u ON u.id=w.user_id LEFT JOIN rooms r ON r.id=w.room_id
+        LEFT JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
+        {"WHERE "+" AND ".join(outer) if outer else ""} ORDER BY w.updated_at DESC LIMIT %s"""
     with db() as conn:
-        rows=conn.execute("""SELECT w.id,w.work_date,w.status,w.comment,w.updated_at,u.username,u.matricule,u.nom,u.prenom,
-          r.code,r.name,r.room_type,s.name site_name,r.building,COALESCE(NULLIF(w.floor_snapshot,''),r.floor) floor,
-          a.name zone,w.gel_status,w.essuie_status,w.papier_status,w.gel_reason,w.essuie_reason,w.papier_reason
-          FROM work_logs w JOIN users u ON u.id=w.user_id JOIN rooms r ON r.id=w.room_id JOIN sites s ON s.id=r.site_id
-          LEFT JOIN areas a ON a.id=r.area_id
-          WHERE (%s='' OR concat_ws(' ',w.work_date::text,u.username,u.matricule,u.nom,u.prenom,r.code,r.name,r.room_type,s.name,r.building,r.floor,a.name,w.status,w.comment) ILIKE %s)
-          ORDER BY w.updated_at DESC LIMIT 5000""",(q,f"%{q}%")).fetchall()
+        rows=conn.execute(sql,params+op+[limit]).fetchall()
     return jsonify(rows=rows)
-
-# --- Outils d'administration complémentaires ---
-@app.post("/api/admin/agents/import-v2")
-@admin_required
-def import_agents_v2():
-    try: fields,rows=parse_csv_upload()
-    except ValueError as e:return jsonify(error=str(e)),400
-    if not {"nom","prenom"}.issubset(fields):return jsonify(error="Colonnes requises : nom, prenom. Facultatives : telephone, mail."),400
-    created=[];errors=[]
-    with db() as conn:
-        for line,d in enumerate(rows,2):
-            nom=d.get("nom","");prenom=d.get("prenom","");mail=d.get("mail") or d.get("email") or "";phone=d.get("telephone") or d.get("tel") or ""
-            if not nom or not prenom:errors.append(f"Ligne {line} : nom ou prénom manquant");continue
-            password="1234567890"
-            try:
-                last=conn.execute("SELECT COALESCE(MAX(CAST(SUBSTRING(matricule FROM 2) AS INTEGER)),0) n FROM users WHERE matricule ~ '^A[0-9]+$'").fetchone()["n"]
-                matricule=f"A{last+1:03d}"
-                row=conn.execute("""INSERT INTO users(username,email,password_hash,role,matricule,nom,prenom,telephone,must_change_password)
-                  VALUES(%s,%s,%s,'agent',%s,%s,%s,%s,TRUE) RETURNING id,matricule""",(matricule,mail or None,generate_password_hash(password),matricule,nom,prenom,phone)).fetchone()
-                created.append(dict(matricule=row["matricule"],nom=nom,prenom=prenom,telephone=phone,mail=mail,mot_de_passe_provisoire=password))
-            except psycopg.errors.UniqueViolation:errors.append(f"Ligne {line} : adresse mail déjà utilisée")
-    return jsonify(imported=len(created),created=created,errors=errors[:50],total_errors=len(errors))
-
-@app.post("/api/admin/agents/<int:uid>/reset-password")
-@admin_required
-def admin_reset_agent_password(uid):
-    password="1234567890"
-    with db() as conn:cur=conn.execute("UPDATE users SET password_hash=%s,must_change_password=TRUE WHERE id=%s AND role='agent' RETURNING id",(generate_password_hash(password),uid)).fetchone()
-    if not cur:return jsonify(error="Agent introuvable."),404
-    return jsonify(ok=True,temporary_password=password)
-
-@app.delete("/api/admin/sites/<int:sid>")
-@admin_required
-def delete_site(sid):
-    with db() as conn:
-        cur=conn.execute("UPDATE sites SET active=FALSE WHERE id=%s RETURNING id",(sid,)).fetchone()
-        conn.execute("UPDATE rooms SET active=FALSE WHERE site_id=%s",(sid,))
-        conn.execute("UPDATE assignments SET active=FALSE WHERE room_id IN (SELECT id FROM rooms WHERE site_id=%s)",(sid,))
-    if not cur:return jsonify(error="Site introuvable."),404
-    return jsonify(ok=True)
-
-@app.delete("/api/admin/areas/<int:aid>")
-@admin_required
-def delete_area(aid):
-    with db() as conn:cur=conn.execute("DELETE FROM areas WHERE id=%s RETURNING id",(aid,)).fetchone()
-    if not cur:return jsonify(error="Zone introuvable."),404
-    return jsonify(ok=True)
-
-@app.delete("/api/admin/rooms/<int:rid>")
-@admin_required
-def delete_room(rid):
-    with db() as conn:
-        cur=conn.execute("UPDATE rooms SET active=FALSE WHERE id=%s RETURNING id",(rid,)).fetchone()
-        conn.execute("UPDATE assignments SET active=FALSE WHERE room_id=%s",(rid,))
-    if not cur:return jsonify(error="Local introuvable."),404
-    return jsonify(ok=True)
 
 @app.get("/api/admin/stats")
 @admin_required
-def admin_stats():
+def stats():
+    d1=request.args.get("date_from") if DATE_RE.fullmatch(request.args.get("date_from","")) else None
+    d2=request.args.get("date_to") if DATE_RE.fullmatch(request.args.get("date_to","")) else None
+    cte=f"""WITH l AS (SELECT DISTINCT ON (w.user_id,COALESCE(w.room_id,-w.id),w.work_date) w.user_id,w.work_date,w.status,w.gel,w.essuie,w.papier,
+          COALESCE(w.site_name,s.name,'') site,COALESCE(w.room_type,r.room_type,'') rtype
+          FROM work_logs w LEFT JOIN rooms r ON r.id=w.room_id LEFT JOIN sites s ON s.id=r.site_id
+          WHERE w.work_date BETWEEN COALESCE(%s::date,{TODAY}-29) AND COALESCE(%s::date,{TODAY})
+          ORDER BY w.user_id,COALESCE(w.room_id,-w.id),w.work_date,w.updated_at DESC) """
+    def q(conn,sql): return conn.execute(cte+sql,(d1,d2)).fetchall()
     with db() as conn:
-        totals=conn.execute("""WITH latest AS (SELECT DISTINCT ON (user_id,room_id) status FROM work_logs WHERE work_date=CURRENT_DATE ORDER BY user_id,room_id,updated_at DESC) SELECT status,COUNT(*) n FROM latest GROUP BY status""").fetchall()
-        chambers=conn.execute("""WITH latest AS (SELECT DISTINCT ON (w.user_id,w.room_id) w.status,r.room_type FROM work_logs w JOIN rooms r ON r.id=w.room_id WHERE w.work_date=CURRENT_DATE ORDER BY w.user_id,w.room_id,w.updated_at DESC) SELECT status,COUNT(*) n FROM latest WHERE upper(room_type) LIKE '%CHAMBRE%' GROUP BY status""").fetchall()
-        by_agent=conn.execute("""WITH latest AS (SELECT DISTINCT ON (user_id,room_id) user_id,room_id,status FROM work_logs WHERE work_date=CURRENT_DATE ORDER BY user_id,room_id,updated_at DESC) SELECT COALESCE(u.matricule,u.username) matricule,u.nom,u.prenom,l.status,COUNT(*) n FROM latest l JOIN users u ON u.id=l.user_id GROUP BY u.id,l.status ORDER BY u.nom,u.prenom""").fetchall()
-        by_site=conn.execute("""WITH latest AS (SELECT DISTINCT ON (user_id,room_id) user_id,room_id,status FROM work_logs WHERE work_date=CURRENT_DATE ORDER BY user_id,room_id,updated_at DESC) SELECT s.name site,l.status,COUNT(*) n FROM latest l JOIN rooms r ON r.id=l.room_id JOIN sites s ON s.id=r.site_id GROUP BY s.name,l.status ORDER BY s.name""").fetchall()
-    return jsonify(totals=totals,chambers=chambers,by_agent=by_agent,by_site=by_site)
-
-@app.get("/api/admin/export/history.csv")
-@admin_required
-def export_history():
-    with db() as conn:
-        rows=conn.execute("""SELECT w.updated_at date_validation,COALESCE(u.matricule,u.username) matricule,s.name site,r.building batiment,COALESCE(NULLIF(w.floor_snapshot,''),r.floor) etage,a.name zone,r.room_type type_local,r.code code_local,r.name nom_local,w.status statut,w.gel_status gel_hydroalcoolique,w.essuie_status essuie_mains,w.papier_status papier_toilette,w.comment observation,w.gel_reason,w.essuie_reason,w.papier_reason FROM work_logs w JOIN users u ON u.id=w.user_id JOIN rooms r ON r.id=w.room_id JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id ORDER BY w.updated_at DESC""").fetchall()
-    out=io.StringIO();fields=list(rows[0].keys()) if rows else ["date_validation","matricule","site","batiment","etage","zone","type_local","statut","gel_hydroalcoolique","essuie_mains","papier_toilette","observation"]
-    w=csv.DictWriter(out,fieldnames=fields,delimiter=";");w.writeheader();w.writerows(rows)
-    raw=io.BytesIO(("\ufeff"+out.getvalue()).encode("utf-8"));raw.seek(0)
-    return send_file(raw,mimetype="text/csv",as_attachment=True,download_name="historique_interventions.csv")
-
-@app.post("/api/change-password")
-@login_required
-def change_password():
-    d=request.get_json(force=True);password=d.get("password","")
-    if len(password)<10:return jsonify(error="Le mot de passe doit contenir au moins 10 caractères."),400
-    with db() as conn:conn.execute("UPDATE users SET password_hash=%s,must_change_password=FALSE WHERE id=%s",(generate_password_hash(password),session["uid"]))
-    return jsonify(ok=True)
-
-@app.get("/modele_import_agents.csv")
-@admin_required
-def template_agents():
-    raw=io.BytesIO("\ufeffnom;prenom;telephone;mail\nDupont;Marie;0600000000;marie@example.fr\n".encode("utf-8"));raw.seek(0)
-    return send_file(raw,mimetype="text/csv",as_attachment=True,download_name="modele_import_agents.csv")
-
-@app.get("/modele_import_locaux.csv")
-@admin_required
-def template_rooms():
-    raw=io.BytesIO("\ufeffsite;code_local;nom;batiment;etage;zone;type_local\nSite Orsay;CH101;Chambre 101;Bâtiment A;1er;Unité 1;CHAMBRES\n".encode("utf-8"));raw.seek(0)
-    return send_file(raw,mimetype="text/csv",as_attachment=True,download_name="modele_import_locaux.csv")
-
-@app.get("/modele_import_affectations.csv")
-@admin_required
-def template_assignments():
-    raw=io.BytesIO("\ufeffmatricule;nom;prenom;site;batiment;etage;zone;type_local;code_local\nA001;Dupont;Marie;Site Orsay;Bâtiment A;1er;Zone 1;CHAMBRES;CH101\n".encode("utf-8"));raw.seek(0)
-    return send_file(raw,mimetype="text/csv",as_attachment=True,download_name="modele_import_affectations.csv")
+        out=dict(
+            range=conn.execute(f"SELECT to_char(COALESCE(%s::date,{TODAY}-29),'YYYY-MM-DD') d1,to_char(COALESCE(%s::date,{TODAY}),'YYYY-MM-DD') d2",(d1,d2)).fetchone(),
+            totals=q(conn,"SELECT status,COUNT(*) n FROM l GROUP BY status"),
+            days=q(conn,"SELECT to_char(work_date,'YYYY-MM-DD') k,status,COUNT(*) n FROM l GROUP BY 1,2 ORDER BY 1"),
+            sites=q(conn,"SELECT site k,status,COUNT(*) n FROM l GROUP BY 1,2"),
+            types=q(conn,"SELECT rtype k,status,COUNT(*) n FROM l GROUP BY 1,2"),
+            agents=q(conn,"""SELECT COALESCE(u.matricule,u.username)||' · '||COALESCE(u.nom,'')||' '||COALESCE(u.prenom,'') k,l.status,COUNT(*) n
+                             FROM l JOIN users u ON u.id=l.user_id GROUP BY 1,2"""),
+            consumables=q(conn,"""SELECT 'gel' k,gel v,COUNT(*) n FROM l WHERE gel IS NOT NULL GROUP BY gel
+                                  UNION ALL SELECT 'essuie',essuie,COUNT(*) FROM l WHERE essuie IS NOT NULL GROUP BY essuie
+                                  UNION ALL SELECT 'papier',papier,COUNT(*) FROM l WHERE papier IS NOT NULL GROUP BY papier"""),
+        )
+    return jsonify(out)
 
 @app.get("/health")
 def health(): return {"status":"ok"}
