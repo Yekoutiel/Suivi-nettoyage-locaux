@@ -1,0 +1,3 @@
+﻿matricule;nom;prenom;site;batiment;etage;zone;type_local;code_local
+A001;DUPONT;Jean;Longjumeau;Bâtiment A;1;Service médecine;CHAMBRES;CH001
+A001;DUPONT;Jean;Longjumeau;Bâtiment A;1;Couloir A;CIRCULATION Z1;CIR001
