@@ -68,6 +68,8 @@ def init_db():
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS matricule TEXT")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS nom TEXT")
         conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS prenom TEXT")
+        for table,cols in {'users':['telephone TEXT','must_change_password BOOLEAN DEFAULT FALSE'],'rooms':["batiment TEXT DEFAULT ''","etage TEXT DEFAULT ''"],'work_logs':['gel TEXT','essuie_mains TEXT','papier_toilette TEXT']}.items():
+            for col in cols:conn.execute(f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col}')
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_matricule_unique ON users(matricule) WHERE matricule IS NOT NULL")
         admin_name = os.environ.get("ADMIN_USERNAME", "admin")
         admin_pass = os.environ.get("ADMIN_PASSWORD", "")
@@ -83,7 +85,7 @@ def current_user():
     uid = session.get("uid")
     if not uid: return None
     with db() as conn:
-        return conn.execute("SELECT id,username,email,role,active FROM users WHERE id=%s", (uid,)).fetchone()
+        return conn.execute("SELECT id,username,email,role,active,must_change_password FROM users WHERE id=%s", (uid,)).fetchone()
 
 def login_required(fn):
     @wraps(fn)
@@ -178,7 +180,7 @@ def reset_password():
         """).fetchall()
         match = next((r for r in rows if check_password_hash(r["token_hash"], token)), None)
         if not match: return jsonify(error="Lien invalide ou expiré."), 400
-        conn.execute("UPDATE users SET password_hash=%s WHERE id=%s",
+        conn.execute("UPDATE users SET must_change_password=FALSE,password_hash=%s WHERE id=%s",
                      (generate_password_hash(password), match["uid"]))
         conn.execute("UPDATE password_resets SET used=TRUE WHERE id=%s", (match["id"],))
     return jsonify(ok=True)
@@ -194,7 +196,7 @@ def overview():
             logs = conn.execute("SELECT status,COUNT(*) n FROM work_logs WHERE work_date=CURRENT_DATE GROUP BY status").fetchall()
             return jsonify(role="admin", rooms=rooms, agents=agents, today=logs)
         rows = conn.execute("""
-          SELECT r.id,r.code,r.name,r.room_type,s.name site,a.name area,
+          SELECT r.id,r.code,r.name,r.room_type,r.batiment,r.etage,s.name site,a.name area,
             (SELECT status FROM work_logs w WHERE w.room_id=r.id AND w.user_id=%s AND w.work_date=CURRENT_DATE ORDER BY updated_at DESC LIMIT 1) status
           FROM assignments x JOIN rooms r ON r.id=x.room_id JOIN sites s ON s.id=r.site_id
           LEFT JOIN areas a ON a.id=r.area_id
@@ -217,8 +219,11 @@ def save_work():
         if u["role"]=="admin" and not allowed:
             # L'administrateur peut enregistrer pour lui-même uniquement si une affectation existe.
             return jsonify(error="Affectez ce local à un agent avant de saisir un suivi."),400
-        conn.execute("""INSERT INTO work_logs(user_id,room_id,status,comment)
-          VALUES(%s,%s,%s,%s)""",(u["id"],room_id,status,(data.get("comment") or "")[:2000]))
+        room=conn.execute('SELECT room_type FROM rooms WHERE id=%s',(room_id,)).fetchone()
+        typ=(room['room_type'] if room else '').lower()
+        needed=['gel'] if 'circulation' in typ else ['gel','essuie_mains','papier_toilette'] if any(x in typ for x in ('chambre','sanitaire','box')) else []
+        if status=='fait' and any(not data.get(k) for k in needed):return jsonify(error='Consommables à renseigner'),400
+        conn.execute("INSERT INTO work_logs(user_id,room_id,status,comment,gel,essuie_mains,papier_toilette) VALUES(%s,%s,%s,%s,%s,%s,%s)",(u['id'],room_id,status,(data.get('comment') or '')[:2000],data.get('gel'),data.get('essuie_mains'),data.get('papier_toilette')))
     return jsonify(ok=True)
 
 @app.get("/api/admin/data")
@@ -227,37 +232,32 @@ def admin_data():
     with db() as conn:
         sites=conn.execute("SELECT * FROM sites ORDER BY name").fetchall()
         areas=conn.execute("SELECT a.*,s.name site_name FROM areas a JOIN sites s ON s.id=a.site_id ORDER BY s.name,a.name").fetchall()
-        users=conn.execute("SELECT id,username,email,matricule,nom,prenom,active,created_at FROM users WHERE role='agent' ORDER BY username").fetchall()
+        users=conn.execute("SELECT id,username,email,matricule,nom,prenom,telephone,active,created_at FROM users WHERE role='agent' ORDER BY username").fetchall()
         rooms=conn.execute("""SELECT r.*,s.name site_name,a.name area_name FROM rooms r
           JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id ORDER BY s.name,a.name,r.code""").fetchall()
-        assignments=conn.execute("""SELECT x.id,x.user_id,x.room_id,u.username,u.matricule,u.nom,u.prenom,r.code,r.name,s.name site_name,r.area_id,a.name area_name
+        assignments=conn.execute("""SELECT x.id,x.user_id,x.room_id,u.username,u.matricule,u.nom,u.prenom,r.code,r.name,r.batiment,r.etage,r.room_type,s.name site_name,r.area_id,a.name area_name
           FROM assignments x JOIN users u ON u.id=x.user_id JOIN rooms r ON r.id=x.room_id
           JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id WHERE x.active=TRUE ORDER BY u.username,r.code""").fetchall()
     return jsonify(sites=sites,areas=areas,agents=users,rooms=rooms,assignments=assignments)
 
-@app.post("/api/admin/agents")
+@app.post('/api/admin/agents')
 @admin_required
 def add_agent():
     d=request.get_json(force=True)
-    username=(d.get("username") or "").strip()
-    password=d.get("password") or secrets.token_urlsafe(10)
-    if not username or not (d.get("nom") or "").strip() or not (d.get("prenom") or "").strip() or len(password)<10: return jsonify(error="Identifiant requis et mot de passe de 10 caractères minimum."),400
-    try:
-        with db() as conn:
-            row=conn.execute("""INSERT INTO users(username,email,password_hash,role,matricule,nom,prenom)
-              VALUES(%s,%s,%s,'agent',%s,%s,%s) RETURNING id,username,email,matricule,nom,prenom""",
-              (username,(d.get("email") or "").strip() or None,generate_password_hash(password),username,(d.get("nom") or "").strip(),(d.get("prenom") or "").strip())).fetchone()
-        return jsonify(agent=row,temporary_password=password),201
-    except psycopg.errors.UniqueViolation:
-        return jsonify(error="Cet identifiant ou cette adresse e-mail existe déjà."),409
+    if not d.get('nom') or not d.get('prenom'):return jsonify(error='Nom et prénom obligatoires'),400
+    with db() as conn:
+        mat=next_matricule(conn)
+        row=conn.execute("INSERT INTO users(username,email,password_hash,role,matricule,nom,prenom,telephone,must_change_password) VALUES(%s,%s,%s,'agent',%s,%s,%s,%s,TRUE) RETURNING id,username,matricule,nom,prenom",(mat,d.get('email') or None,generate_password_hash('1234567890'),mat,d['nom'],d['prenom'],d.get('telephone',''))).fetchone()
+    return jsonify(agent=row,temporary_password='1234567890'),201
 
 @app.patch("/api/admin/agents/<int:uid>")
 @admin_required
 def edit_agent(uid):
     d=request.get_json(force=True)
     with db() as conn:
-        conn.execute("UPDATE users SET active=%s,email=%s,nom=%s,prenom=%s WHERE id=%s AND role='agent'",
-                     (bool(d.get("active",True)),(d.get("email") or "").strip() or None,(d.get("nom") or "").strip(),(d.get("prenom") or "").strip(),uid))
+        conn.execute("UPDATE users SET active=%s,email=%s,nom=%s,prenom=%s,telephone=%s WHERE id=%s AND role='agent'",
+                     (bool(d.get("active",True)),(d.get("email") or "").strip() or None,(d.get("nom") or "").strip(),(d.get("prenom") or "").strip(),d.get("telephone", ""),uid))
+        if d.get("password"):conn.execute("UPDATE users SET password_hash=%s,must_change_password=TRUE WHERE id=%s",(generate_password_hash(d["password"]),uid))
     return jsonify(ok=True)
 
 @app.post("/api/admin/sites")
@@ -285,10 +285,10 @@ def add_room():
     d=request.get_json(force=True)
     try:
         with db() as conn:
-            row=conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type)
-              VALUES(%s,%s,%s,%s,%s) RETURNING *""",
+            row=conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type,batiment,etage)
+              VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *""",
               (d.get("site_id"),d.get("area_id") or None,(d.get("code") or "").strip(),
-               (d.get("name") or "").strip(),(d.get("room_type") or "Chambre").strip())).fetchone()
+               (d.get("name") or "").strip(),(d.get("room_type") or "Chambre").strip(),d.get("batiment",""),d.get("etage", ""))).fetchone()
         return jsonify(room=row),201
     except psycopg.errors.UniqueViolation:return jsonify(error="Ce code existe déjà sur ce site."),409
 
@@ -366,56 +366,39 @@ def parse_csv_upload():
     except (UnicodeError,csv.Error,IndexError) as e:
         raise ValueError("CSV invalide. Enregistrez le fichier en CSV UTF-8.") from e
 
-@app.post("/api/admin/import/rooms")
+@app.post('/api/admin/import/rooms')
 @admin_required
 def import_rooms():
-    try: fields,rows=parse_csv_upload()
-    except ValueError as e: return jsonify(error=str(e)),400
-    if not {"site","code","nom"}.issubset(fields):
-        return jsonify(error="Colonnes attendues : site, code, nom. Facultatives : secteur, type."),400
+    try:fields,rows=parse_csv_upload()
+    except ValueError as e:return jsonify(error=str(e)),400
+    if not {'site','etage','batiment','zone','type_local','code_local'}.issubset(fields):return jsonify(error='Colonnes : site, etage, batiment, zone, type_local, code_local'),400
     count=0;errors=[]
     with db() as conn:
         for line,d in enumerate(rows,2):
-            if not all(d.get(k) for k in ("site","code","nom")):
-                errors.append(f"Ligne {line} : site, code ou nom manquant");continue
             try:
                 with conn.transaction():
-                    site=conn.execute("INSERT INTO sites(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET name=EXCLUDED.name RETURNING id",(d["site"],)).fetchone()["id"]
-                    area=None
-                    if d.get("secteur"):
-                        area=conn.execute("INSERT INTO areas(site_id,name) VALUES(%s,%s) ON CONFLICT(site_id,name) DO UPDATE SET name=EXCLUDED.name RETURNING id",(site,d["secteur"])).fetchone()["id"]
-                    conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type) VALUES(%s,%s,%s,%s,%s)
-                        ON CONFLICT(site_id,code) DO UPDATE SET area_id=EXCLUDED.area_id,name=EXCLUDED.name,room_type=EXCLUDED.room_type""",
-                        (site,area,d["code"],d["nom"],d.get("type") or "Local"))
+                    sid=conn.execute('INSERT INTO sites(name) VALUES(%s) ON CONFLICT(name) DO UPDATE SET active=TRUE RETURNING id',(d['site'],)).fetchone()['id']
+                    aid=conn.execute('INSERT INTO areas(site_id,name) VALUES(%s,%s) ON CONFLICT(site_id,name) DO UPDATE SET active=TRUE RETURNING id',(sid,d['zone'] or 'Sans zone')).fetchone()['id']
+                    conn.execute("""INSERT INTO rooms(site_id,area_id,code,name,room_type,batiment,etage) VALUES(%s,%s,%s,%s,%s,%s,%s) ON CONFLICT(site_id,code) DO UPDATE SET area_id=EXCLUDED.area_id,name=EXCLUDED.name,room_type=EXCLUDED.room_type,batiment=EXCLUDED.batiment,etage=EXCLUDED.etage,active=TRUE""",(sid,aid,d['code_local'],d.get('nom_local') or d['code_local'],d['type_local'],d['batiment'],d['etage']))
                 count+=1
-            except Exception as e: errors.append(f"Ligne {line} : {str(e)[:130]}")
+            except Exception as e:errors.append(f'Ligne {line}: {str(e)[:80]}')
     return jsonify(imported=count,errors=errors[:50],total_errors=len(errors))
 
-@app.post("/api/admin/import/agents")
+@app.post('/api/admin/import/agents')
 @admin_required
 def import_agents():
-    try: fields,rows=parse_csv_upload()
-    except ValueError as e: return jsonify(error=str(e)),400
-    if not {"matricule","nom","prenom","mail"}.issubset(fields):
-        return jsonify(error="Colonnes attendues : matricule, nom, prenom, mail."),400
-    if len(rows)>1000:return jsonify(error="Maximum 1 000 agents par import."),400
-    created=[];errors=[];seen=set()
+    try:fields,rows=parse_csv_upload()
+    except ValueError as e:return jsonify(error=str(e)),400
+    if not {'nom','prenom','mail'}.issubset(fields):return jsonify(error='Colonnes : nom, prenom, telephone, mail'),400
+    created=[];errors=[]
     with db() as conn:
         for line,d in enumerate(rows,2):
-            mat,nom,prenom,mail=(d.get(k,"") for k in ("matricule","nom","prenom","mail"))
-            if not all((mat,nom,prenom,mail)) or not re.fullmatch(r"[^\\s@]+@[^\\s@]+\\.[^\\s@]+",mail):
-                errors.append(f"Ligne {line} : données manquantes ou e-mail invalide");continue
-            if mat in seen:errors.append(f"Ligne {line} : matricule répété");continue
-            seen.add(mat)
-            password=secrets.token_urlsafe(18)
             try:
                 with conn.transaction():
-                    conn.execute("""INSERT INTO users(username,email,password_hash,role,matricule,nom,prenom)
-                        VALUES(%s,%s,%s,'agent',%s,%s,%s)""",
-                        (mat,mail,generate_password_hash(password),mat,nom,prenom))
-                created.append(dict(matricule=mat,nom=nom,prenom=prenom,mail=mail,identifiant=mat,mot_de_passe_provisoire=password))
-            except psycopg.errors.UniqueViolation:
-                errors.append(f"Ligne {line} : matricule ou e-mail déjà enregistré")
+                    mat=next_matricule(conn)
+                    conn.execute("INSERT INTO users(username,email,password_hash,role,matricule,nom,prenom,telephone,must_change_password) VALUES(%s,%s,%s,'agent',%s,%s,%s,%s,TRUE)",(mat,d['mail'],generate_password_hash('1234567890'),mat,d['nom'],d['prenom'],d.get('telephone','')))
+                created.append(dict(matricule=mat,nom=d['nom'],prenom=d['prenom'],mail=d['mail'],identifiant=mat,mot_de_passe_provisoire='1234567890'))
+            except Exception as e:errors.append(f'Ligne {line}: {str(e)[:80]}')
     return jsonify(imported=len(created),created=created,errors=errors[:50],total_errors=len(errors))
 
 @app.get("/api/admin/export/agents.csv")
