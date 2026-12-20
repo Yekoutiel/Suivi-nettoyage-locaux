@@ -723,11 +723,14 @@ def stats():
     d1=request.args.get("date_from") if DATE_RE.fullmatch(request.args.get("date_from","")) else None
     d2=request.args.get("date_to") if DATE_RE.fullmatch(request.args.get("date_to","")) else None
     cte=f"""WITH l AS (SELECT DISTINCT ON (w.user_id,COALESCE(w.room_id,-w.id),w.work_date) w.user_id,w.work_date,w.status,w.gel,w.essuie,w.papier,
-          COALESCE(w.site_name,s.name,'') site,COALESCE(w.room_type,r.room_type,'') rtype
-          FROM work_logs w LEFT JOIN rooms r ON r.id=w.room_id LEFT JOIN sites s ON s.id=r.site_id
+          COALESCE(w.site_name,s.name,'') site,COALESCE(w.room_type,r.room_type,'') rtype,
+          COALESCE(w.area_name,a.name,'') zone,COALESCE(w.floor,r.floor,'') floor
+          FROM work_logs w LEFT JOIN rooms r ON r.id=w.room_id LEFT JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
           WHERE w.work_date BETWEEN COALESCE(%s::date,{TODAY}-29) AND COALESCE(%s::date,{TODAY})
           ORDER BY w.user_id,COALESCE(w.room_id,-w.id),w.work_date,w.updated_at DESC) """
     def q(conn,sql): return conn.execute(cte+sql,(d1,d2)).fetchall()
+    def cons_by(conn,col):
+        return q(conn," UNION ALL ".join(f"SELECT {col} k,'{c}' c,{c} v,COUNT(*) n FROM l WHERE {c} IS NOT NULL GROUP BY 1,3" for c in CONS_KEYS))
     with db() as conn:
         out=dict(
             range=conn.execute(f"SELECT to_char(COALESCE(%s::date,{TODAY}-29),'YYYY-MM-DD') d1,to_char(COALESCE(%s::date,{TODAY}),'YYYY-MM-DD') d2",(d1,d2)).fetchone(),
@@ -740,6 +743,9 @@ def stats():
             consumables=q(conn,"""SELECT 'gel' k,gel v,COUNT(*) n FROM l WHERE gel IS NOT NULL GROUP BY gel
                                   UNION ALL SELECT 'essuie',essuie,COUNT(*) FROM l WHERE essuie IS NOT NULL GROUP BY essuie
                                   UNION ALL SELECT 'papier',papier,COUNT(*) FROM l WHERE papier IS NOT NULL GROUP BY papier"""),
+            cons_sites=cons_by(conn,"site"),
+            cons_zones=cons_by(conn,"zone"),
+            cons_floors=cons_by(conn,"floor"),
         )
     return jsonify(out)
 
