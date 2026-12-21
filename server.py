@@ -579,31 +579,154 @@ def get_area(conn,site_id,name):
 @app.post("/api/admin/import/rooms")
 @admin_required
 def import_rooms():
-    try: fields,rows=parse_csv_upload()
-    except ValueError as e: return jsonify(error=str(e)),400
-    if not {"site","type_local"}.issubset(fields):
-        return jsonify(error="Colonnes attendues : site, etage, batiment, zone, type_local (facultatif : numero)."),400
-    if len(rows)>5000:return jsonify(error="Maximum 5 000 locaux par import."),400
-    count=0;errors=[];rank={}
+    try:
+        fields, rows = parse_csv_upload()
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+
+    if not {"site", "type_local"}.issubset(fields):
+        return jsonify(
+            error="Colonnes attendues : site, etage, batiment, zone, type_local (facultatif : numero)."
+        ), 400
+
+    if len(rows) > 5000:
+        return jsonify(error="Maximum 5 000 locaux par import."), 400
+
+    count = 0
+    errors = []
+    rank = {}
+
     with db() as conn:
-        for line,d in enumerate(rows,2):
-            if not d.get("site") or not d.get("type_local"):
-                errors.append(f"Ligne {line} : site ou type de local manquant");continue
-            typ=d["type_local"].strip().upper(); bat=d.get("batiment",""); et=d.get("etage",""); zone=d.get("zone","")
-            # sans numéro, les locaux identiques sont numérotés dans l'ordre du fichier (CHAMBRES 1, CHAMBRES 2…)
-            gk=(d["site"].lower(),bat.lower(),et.lower(),zone.lower(),typ)
-            rank[gk]=rank.get(gk,0)+1
-            label=d.get("numero") or f"{typ} {rank[gk]}"
+
+        # Charger les sites existants
+        sites = {
+            r["name"].lower(): r["id"]
+            for r in conn.execute("SELECT id, name FROM sites").fetchall()
+        }
+
+        # Charger les zones existantes
+        areas = {
+            (r["site_id"], r["name"].lower()): r["id"]
+            for r in conn.execute(
+                "SELECT id, site_id, name FROM areas"
+            ).fetchall()
+        }
+
+        batch = []
+
+        def save_batch():
+            nonlocal count, batch
+
+            if not batch:
+                return
+
+            sql = """
+                INSERT INTO rooms(
+                    site_id, area_id, building, floor,
+                    code, name, room_type
+                )
+                VALUES (%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT(site_id,building,floor,code)
+                DO UPDATE SET
+                    area_id=EXCLUDED.area_id,
+                    name=EXCLUDED.name,
+                    room_type=EXCLUDED.room_type,
+                    active=TRUE
+            """
+
             try:
                 with conn.transaction():
-                    site=get_site(conn,d["site"])
-                    area=get_area(conn,site,zone) if zone else None
-                    conn.execute("""INSERT INTO rooms(site_id,area_id,building,floor,code,name,room_type) VALUES(%s,%s,%s,%s,%s,%s,%s)
-                        ON CONFLICT(site_id,building,floor,code) DO UPDATE SET area_id=EXCLUDED.area_id,name=EXCLUDED.name,room_type=EXCLUDED.room_type,active=TRUE""",
-                        (site,area,bat,et,label,label,typ))
-                count+=1
-            except Exception as e: errors.append(f"Ligne {line} : {str(e)[:130]}")
-    return jsonify(imported=count,errors=errors[:50],total_errors=len(errors))
+                    with conn.cursor() as cur:
+                        cur.executemany(sql, batch)
+
+                count += len(batch)
+
+            except Exception as e:
+                errors.append(
+                    f"Erreur lors de l'enregistrement du lot : {str(e)[:130]}"
+                )
+
+            batch = []
+
+        for line, d in enumerate(rows, 2):
+
+            if not d.get("site") or not d.get("type_local"):
+                errors.append(
+                    f"Ligne {line} : site ou type de local manquant"
+                )
+                continue
+
+            try:
+                site_name = d["site"].strip()
+                site_key = site_name.lower()
+
+                if site_key not in sites:
+                    with conn.transaction():
+                        site_id = conn.execute(
+                            "INSERT INTO sites(name) VALUES(%s) RETURNING id",
+                            (site_name,)
+                        ).fetchone()["id"]
+
+                    sites[site_key] = site_id
+
+                site = sites[site_key]
+
+                zone = d.get("zone", "").strip()
+                area = None
+
+                if zone:
+                    area_key = (site, zone.lower())
+
+                    if area_key not in areas:
+                        with conn.transaction():
+                            area_id = conn.execute(
+                                """
+                                INSERT INTO areas(site_id,name)
+                                VALUES(%s,%s)
+                                RETURNING id
+                                """,
+                                (site, zone)
+                            ).fetchone()["id"]
+
+                        areas[area_key] = area_id
+
+                    area = areas[area_key]
+
+                typ = d["type_local"].strip().upper()
+                bat = d.get("batiment", "")
+                et = d.get("etage", "")
+
+                gk = (
+                    site_name.lower(),
+                    bat.lower(),
+                    et.lower(),
+                    zone.lower(),
+                    typ
+                )
+
+                rank[gk] = rank.get(gk, 0) + 1
+
+                label = d.get("numero") or f"{typ} {rank[gk]}"
+
+                batch.append(
+                    (site, area, bat, et, label, label, typ)
+                )
+
+                if len(batch) >= 200:
+                    save_batch()
+
+            except Exception as e:
+                errors.append(
+                    f"Ligne {line} : {str(e)[:130]}"
+                )
+
+        save_batch()
+
+    return jsonify(
+        imported=count,
+        errors=errors[:50],
+        total_errors=len(errors)
+    )
 
 @app.get("/api/admin/export/rooms.csv")
 @admin_required
