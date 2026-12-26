@@ -40,6 +40,11 @@ const REASON={
   inexistant:'Aucun consommable disponible',
   autre:'Autre'
 };
+const CONS_ICON={
+  gel:'/pictogrammes/gel-hydroalcoolique.png',
+  essuie:'/pictogrammes/essuie-mains.png',
+  papier:'/pictogrammes/papier-toilette.png'
+};
 const PAGES={dashboard:"Vue d'ensemble",sites:'Sites & zones',work:'Mes interventions',history:'Historique des prestations',stats:'Statistiques',access:'Accès',profile:'Mon compte'};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fold=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
@@ -88,7 +93,13 @@ return `<section class="card"><div class="row"><div><h2>Mes locaux du jour</h2><
 function workCard(r){const d=draft[r.id],mode=d?d.mode:r.status;
 const choices=['fait','non_fait','anomalie'].map(s=>`<button type="button" class="choice st-${s} ${mode===s?'on':''}" data-pick="${r.id}:${s}">${ST[s]}</button>`).join('');
 let panel='';
-if(d&&d.mode==='fait'){panel=`<div class="panel"><b>Consommables</b>${(r.consumables||[]).map(k=>{const c=d.cons[k]||{};return `<div class="cons"><b>${CONS[k]} changé ?</b><div class="seg"><button type="button" class="opt ${c.changed===true?'on':''}" data-cc="${r.id}:${k}:1">Oui</button><button type="button" class="opt ${c.changed===false?'on':''}" data-cc="${r.id}:${k}:0">Non</button></div>${c.changed===false?`<div class="seg">${Object.keys(REASON).map(v=>`<button type="button" class="opt ${c.reason===v?'on':''}" data-cr="${r.id}:${k}:${v}">${REASON[v]}</button>`).join('')}</div>${c.reason==='autre'?`<input data-cn="${r.id}:${k}" placeholder="Indiquez la raison" value="${esc(c.note||'')}">`:''}`:''}</div>`}).join('')}<div class="row" style="margin-top:14px"><button type="button" data-submit="${r.id}">Valider l'intervention</button><button type="button" class="ghost" data-cancel="${r.id}">Annuler</button></div></div>`}
+if(d&&d.mode==='fait'){panel=`<div class="panel"><b>Consommables</b>${(r.consumables||[]).map(k=>{const c=d.cons[k]||{};return `<div class="cons"><div style="display:flex;align-items:center;gap:10px">
+<img src="${CONS_ICON[k]}" alt="${CONS[k]}" style="width:48px;height:48px;object-fit:contain">
+<div style="display:flex;align-items:center;gap:10px">
+<img src="${CONS_ICON[k]}" alt="${CONS[k]}" style="width:48px;height:48px;object-fit:contain">
+<b>${CONS[k]} changé ?</b>
+</div>
+</div><div class="seg"><button type="button" class="opt ${c.changed===true?'on':''}" data-cc="${r.id}:${k}:1">Oui</button><button type="button" class="opt ${c.changed===false?'on':''}" data-cc="${r.id}:${k}:0">Non</button></div>${c.changed===false?`<div class="seg">${Object.keys(REASON).map(v=>`<button type="button" class="opt ${c.reason===v?'on':''}" data-cr="${r.id}:${k}:${v}">${REASON[v]}</button>`).join('')}</div>${c.reason==='autre'?`<input data-cn="${r.id}:${k}" placeholder="Indiquez la raison" value="${esc(c.note||'')}">`:''}`:''}</div>`}).join('')}<div class="row" style="margin-top:14px"><button type="button" data-submit="${r.id}">Valider l'intervention</button><button type="button" class="ghost" data-cancel="${r.id}">Annuler</button></div></div>`}
 else if(d&&d.mode==='anomalie'){panel=`<div class="panel"><label>Décrivez l'anomalie<textarea rows="3" data-cm="${r.id}" placeholder="Ex. fuite, local fermé à clé, matériel cassé...">${esc(d.comment||'')}</textarea></label><div class="row"><button type="button" data-submit="${r.id}">Enregistrer l'anomalie</button><button type="button" class="ghost" data-cancel="${r.id}">Annuler</button></div></div>`}
 return `<section class="card todo"><div class="head"><div><b>${esc(r.name)}</b><small class="muted" style="display:block;margin-top:4px">${esc(loc(r))} · ${esc(r.room_type||'')}</small></div>${r.status&&!d?tag(r.status):''}</div><div class="choices">${choices}</div>${panel}</section>`}
 async function saveWork(id,status,extra={}){try{await api('/api/work','POST',{room_id:Number(id),status,...extra});delete draft[id];note(status==='fait'?'Intervention validée — le local est retiré de votre liste du jour.':'Intervention enregistrée.');await refresh()}catch(err){note(err.message,true)}}
