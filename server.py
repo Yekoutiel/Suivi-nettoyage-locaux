@@ -351,28 +351,48 @@ def overview():
 @app.post("/api/work")
 @login_required
 def save_work():
-    u=current_user(); data=request.get_json(force=True)
+    u=current_user()
+    data=request.get_json(force=True)
     status=data.get("status")
-    try: room_id=int(data.get("room_id"))
-    except (TypeError,ValueError): return jsonify(error="Local invalide."),400
+
+    try:
+        room_id=int(data.get("room_id"))
+    except (TypeError,ValueError):
+        return jsonify(error="Local invalide."),400
+
     if status not in STATUSES:
         return jsonify(error="Statut invalide."),400
+
     with db() as conn:
-        allowed = conn.execute("SELECT 1 FROM assignments WHERE user_id=%s AND room_id=%s AND active=TRUE",
-                               (u["id"],room_id)).fetchone()
+        allowed=conn.execute(
+            "SELECT 1 FROM assignments WHERE user_id=%s AND room_id=%s AND active=TRUE",
+            (u["id"],room_id)
+        ).fetchone()
+
         if u["role"]=="agent" and not allowed:
             return jsonify(error="Ce local ne vous est pas attribué."),403
+
         if u["role"]=="admin" and not allowed:
-            # L'administrateur peut enregistrer pour lui-même uniquement si une affectation existe.
             return jsonify(error="Affectez ce local à un agent avant de saisir un suivi."),400
+
         room=conn.execute("""SELECT r.code,r.building,r.floor,r.room_type,s.name site,a.name area FROM rooms r
-            JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id WHERE r.id=%s""",(room_id,)).fetchone()
-        if not room: return jsonify(error="Local introuvable."),404
+            JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id WHERE r.id=%s""",
+            (room_id,)
+        ).fetchone()
+
+        if not room:
+            return jsonify(error="Local introuvable."),404
+
         cons={k:(None,None) for k in CONS_KEYS}
+
         if status=="fait":
             given=data.get("consumables") or {}
+
             for k in consumables_for(room["room_type"]):
-                g=given.get(k) or {}; v=g.get("value"); note=(g.get("note") or "").strip()[:500]
+                g=given.get(k) or {}
+                v=g.get("value")
+                note=(g.get("note") or "").strip()[:500]
+
                 if v not in CONS_VALUES:
                     return jsonify(error=f"Indiquez si « {CONS_LABELS[k]} » a été changé."),400
 
@@ -380,12 +400,12 @@ def save_work():
                     if not note:
                         return jsonify(error=f"Précisez la raison pour « {CONS_LABELS[k]} »."),400
                     try:
-                        note = traduire_francais(note)
+                        note=traduire_francais(note)
                     except ValueError as e:
                         return jsonify(error=str(e)),503
 
                 cons[k]=(v,note if v=="autre" else None)
-cons[k]=(v,note if v=="autre" else None)
+
         conn.execute(f"""INSERT INTO work_logs(user_id,room_id,work_date,status,comment,site_name,building,floor,area_name,room_type,room_code,
             gel,essuie,papier,gel_note,essuie_note,papier_note)
           VALUES(%s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
