@@ -29,9 +29,17 @@ const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],E=s
 let user=null,data=null,overview=null,page='dashboard',tab='agents',site='',zone='',search='';
 let dashSel='',draft={},workSearch='',profAgent='',hist={rows:[],q:'',from:'',to:'',loaded:false},statsRange={from:'',to:''};
 const TYPES=['ASCENSEURS Z1','BUREAUX Z1','CIRCULATION Z1','ESCALIER Z1','LOCAUX DECHETS Z2','RESERVE Z2','DETENTE Z2','LOCAUX DE SOINS','LABORATOIRE','VESTIAIRES','OFFICE ALIMENTAIRE Z2','SANITAIRES','BLOC','BOX','CHAMBRES'];
-const ST={fait:'Réalisé',non_fait:'Non réalisé',anomalie:'Anomalie'};
+const ST={
+  fait:'✓ Réalisé',
+  non_fait:'✕ Non réalisé',
+  anomalie:'⚠ Anomalie'
+};
 const CONS={gel:'Gel hydroalcoolique',essuie:'Essuie-mains',papier:'Papier toilette'};
-const REASON={plein:'Distributeur encore plein',inexistant:'Distributeur inexistant',autre:'Autre'};
+const REASON={
+  plein:'Distributeur non rempli',
+  inexistant:'Aucun consommable disponible',
+  autre:'Autre'
+};
 const PAGES={dashboard:"Vue d'ensemble",sites:'Sites & zones',work:'Mes interventions',history:'Historique des prestations',stats:'Statistiques',access:'Accès',profile:'Mon compte'};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fold=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
