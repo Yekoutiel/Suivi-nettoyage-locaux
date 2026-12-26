@@ -70,6 +70,7 @@ def csv_response(fields, rows, filename):
     w.writeheader(); w.writerows(rows)
     raw = io.BytesIO(("\ufeff" + out.getvalue()).encode("utf-8"))
     return send_file(raw, mimetype="text/csv", as_attachment=True, download_name=filename)
+
 def traduire_francais(texte):
     texte = (texte or "").strip()
     if not texte:
@@ -87,10 +88,11 @@ def traduire_francais(texte):
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=10) as response:
+        with urllib.request.urlopen(req, timeout=15) as response:
             resultat = json.loads(response.read().decode("utf-8"))
 
         traduction = resultat.get("responseData", {}).get("translatedText", "")
+
         if resultat.get("responseStatus") != 200 or not traduction:
             raise ValueError("Traduction indisponible.")
 
@@ -98,6 +100,7 @@ def traduire_francais(texte):
 
     except Exception:
         raise ValueError("La traduction automatique est indisponible. Réessayez.")
+
 def db():
     if not DATABASE_URL:
         raise RuntimeError("La variable DATABASE_URL n'est pas configurée.")
@@ -396,20 +399,21 @@ def save_work():
                 if v not in CONS_VALUES:
                     return jsonify(error=f"Indiquez si « {CONS_LABELS[k]} » a été changé."),400
 
-                if v=="autre":
-                    if not note:
-                        return jsonify(error=f"Précisez la raison pour « {CONS_LABELS[k]} »."),400
-                    try:
-                        note=traduire_francais(note)
-                    except ValueError as e:
-                        return jsonify(error=str(e)),503
+if note:
+    try:
+        note=traduire_francais(note)
+    except ValueError as e:
+        return jsonify(error=str(e)),503
 
-                cons[k]=(v,note if v=="autre" else None)
+if v=="autre" and not note:
+    return jsonify(error=f"Précisez la raison pour « {CONS_LABELS[k]} »."),400
+
+cons[k]=(v,note if note else None)
 
         conn.execute(f"""INSERT INTO work_logs(user_id,room_id,work_date,status,comment,site_name,building,floor,area_name,room_type,room_code,
             gel,essuie,papier,gel_note,essuie_note,papier_note)
           VALUES(%s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-          (u["id"],room_id,status,(data.get("comment") or "")[:2000],room["site"],room["building"],room["floor"],room["area"],
+          (u["id"],room_id,status,traduire_francais((data.get("comment") or "")[:2000]),room["site"],room["building"],room["floor"],room["area"],
            room["room_type"],room["code"],cons["gel"][0],cons["essuie"][0],cons["papier"][0],cons["gel"][1],cons["essuie"][1],cons["papier"][1]))
     return jsonify(ok=True)
 
