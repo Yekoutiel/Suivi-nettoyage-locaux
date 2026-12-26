@@ -40,11 +40,13 @@ const REASON={
   inexistant:'Aucun consommable disponible',
   autre:'Autre'
 };
+
 const CONS_ICON={
-  gel:'🧴',
-  essuie:'🧻',
-  papier:'🧻🚽'
+  gel:`<svg viewBox="0 0 64 64" width="48" height="48" fill="none" stroke="#12345A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="17" y="13" width="30" height="43" rx="5" fill="#EAF2FA"/><path d="M25 13V8h14v5M32 25v17M27 37l5 5 5-5" /></svg>`,
+  essuie:`<svg viewBox="0 0 64 64" width="48" height="48" fill="none" stroke="#12345A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="7" width="44" height="39" rx="5" fill="#EAF2FA"/><rect x="25" y="15" width="14" height="18" rx="3" fill="#C8DDF2"/><path d="M22 46h20l-2 13H24z" fill="white"/><path d="M22 46l3 4 3-4 4 4 4-4 3 4 3-4"/></svg>`,
+  papier:`<svg viewBox="0 0 64 64" width="48" height="48" fill="none" stroke="#12345A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="12" y="8" width="40" height="48" rx="5" fill="#EAF2FA"/><circle cx="32" cy="31" r="11" fill="white"/><circle cx="32" cy="31" r="4" fill="#C8DDF2"/><path d="M32 42v12h12" /></svg>`
 };
+
 const PAGES={dashboard:"Vue d'ensemble",sites:'Sites & zones',work:'Mes interventions',history:'Historique des prestations',stats:'Statistiques',access:'Accès',profile:'Mon compte'};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fold=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
