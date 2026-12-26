@@ -77,29 +77,37 @@ def traduire_francais(texte):
         return ""
 
     params = urllib.parse.urlencode({
-        "q": texte,
-        "langpair": "autodetect|fr"
+        "client": "gtx",
+        "sl": "auto",
+        "tl": "fr",
+        "dt": "t",
+        "q": texte
     })
 
-    url = "https://api.mymemory.translated.net/get?" + params
+    url = "https://translate.googleapis.com/translate_a/single?" + params
+
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "Suivi-Nettoyage-GHNE/1.0"}
+        headers={"User-Agent": "Mozilla/5.0"}
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=15) as response:
+        with urllib.request.urlopen(req, timeout=20) as response:
             resultat = json.loads(response.read().decode("utf-8"))
 
-        traduction = resultat.get("responseData", {}).get("translatedText", "")
+        traduction = "".join(
+            partie[0]
+            for partie in resultat[0]
+            if partie and partie[0]
+        )
 
-        if resultat.get("responseStatus") != 200 or not traduction:
-            raise ValueError("Traduction indisponible.")
+        if not traduction:
+            raise ValueError()
 
         return traduction.strip()
 
     except Exception:
-        raise ValueError("La traduction automatique est indisponible. Réessayez.")
+        raise ValueError("Le service de traduction ne répond pas. Réessayez.")
 
 def db():
     if not DATABASE_URL:
