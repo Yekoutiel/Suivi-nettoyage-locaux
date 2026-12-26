@@ -86,28 +86,27 @@ def traduire_francais(texte):
 
     url = "https://translate.googleapis.com/translate_a/single?" + params
 
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0"}
-    )
-
     try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Mozilla/5.0"}
+        )
+
         with urllib.request.urlopen(req, timeout=20) as response:
             resultat = json.loads(response.read().decode("utf-8"))
 
         traduction = "".join(
-            partie[0]
-            for partie in resultat[0]
-            if partie and partie[0]
+            partie[0] for partie in resultat[0] if partie and partie[0]
         )
 
         if not traduction:
-            raise ValueError()
+            raise Exception("Réponse vide")
 
         return traduction.strip()
 
-    except Exception:
-        raise ValueError("Le service de traduction ne répond pas. Réessayez.")
+    except Exception as e:
+        print("ERREUR TRADUCTION :", repr(e), flush=True)
+        raise ValueError("Échec de la traduction automatique.")
 
 def db():
     if not DATABASE_URL:
