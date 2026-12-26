@@ -70,7 +70,34 @@ def csv_response(fields, rows, filename):
     w.writeheader(); w.writerows(rows)
     raw = io.BytesIO(("\ufeff" + out.getvalue()).encode("utf-8"))
     return send_file(raw, mimetype="text/csv", as_attachment=True, download_name=filename)
+def traduire_francais(texte):
+    texte = (texte or "").strip()
+    if not texte:
+        return ""
 
+    params = urllib.parse.urlencode({
+        "q": texte,
+        "langpair": "autodetect|fr"
+    })
+
+    url = "https://api.mymemory.translated.net/get?" + params
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Suivi-Nettoyage-GHNE/1.0"}
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=10) as response:
+            resultat = json.loads(response.read().decode("utf-8"))
+
+        traduction = resultat.get("responseData", {}).get("translatedText", "")
+        if resultat.get("responseStatus") != 200 or not traduction:
+            raise ValueError("Traduction indisponible.")
+
+        return traduction.strip()
+
+    except Exception:
+        raise ValueError("La traduction automatique est indisponible. Réessayez.")
 def db():
     if not DATABASE_URL:
         raise RuntimeError("La variable DATABASE_URL n'est pas configurée.")
@@ -348,9 +375,15 @@ def save_work():
                 g=given.get(k) or {}; v=g.get("value"); note=(g.get("note") or "").strip()[:500]
                 if v not in CONS_VALUES:
                     return jsonify(error=f"Indiquez si « {CONS_LABELS[k]} » a été changé."),400
-                if v=="autre" and not note:
-                    return jsonify(error=f"Précisez la raison pour « {CONS_LABELS[k]} »."),400
-                cons[k]=(v,note if v=="autre" else None)
+if v=="autre":
+    if not note:
+        return jsonify(error=f"Précisez la raison pour « {CONS_LABELS[k]} »."),400
+    try:
+        note = traduire_francais(note)
+    except ValueError as e:
+        return jsonify(error=str(e)),503
+
+cons[k]=(v,note if v=="autre" else None)
         conn.execute(f"""INSERT INTO work_logs(user_id,room_id,work_date,status,comment,site_name,building,floor,area_name,room_type,room_code,
             gel,essuie,papier,gel_note,essuie_note,papier_note)
           VALUES(%s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
