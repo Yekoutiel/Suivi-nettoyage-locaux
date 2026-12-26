@@ -76,38 +76,37 @@ def traduire_francais(texte):
     if not texte:
         return ""
 
-    params = urllib.parse.urlencode({
-        "client": "gtx",
-        "sl": "auto",
-        "tl": "fr",
-        "dt": "t",
-        "q": texte
-    })
+    cle = os.environ.get("DEEPL_AUTH_KEY")
+    if not cle:
+        raise ValueError("Clé API DeepL manquante dans Render.")
 
-    url = "https://translate.googleapis.com/translate_a/single?" + params
+    donnees = urllib.parse.urlencode({
+        "text": texte,
+        "target_lang": "FR"
+    }).encode("utf-8")
+
+    url = "https://api-free.deepl.com/v2/translate"
 
     try:
         req = urllib.request.Request(
             url,
-            headers={"User-Agent": "Mozilla/5.0"}
+            data=donnees,
+            headers={
+                "Authorization": "DeepL-Auth-Key " + cle,
+                "Content-Type": "application/x-www-form-urlencoded"
+            },
+            method="POST"
         )
 
         with urllib.request.urlopen(req, timeout=20) as response:
             resultat = json.loads(response.read().decode("utf-8"))
 
-        traduction = "".join(
-            partie[0] for partie in resultat[0] if partie and partie[0]
-        )
-
-        if not traduction:
-            raise Exception("Réponse vide")
-
+        traduction = resultat["translations"][0]["text"]
         return traduction.strip()
 
     except Exception as e:
-        print("ERREUR TRADUCTION :", repr(e), flush=True)
+        print("ERREUR DEEPL :", repr(e), flush=True)
         raise ValueError("Échec de la traduction automatique.")
-
 def db():
     if not DATABASE_URL:
         raise RuntimeError("La variable DATABASE_URL n'est pas configurée.")
