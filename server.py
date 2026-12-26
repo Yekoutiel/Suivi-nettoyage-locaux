@@ -410,11 +410,11 @@ if v=="autre" and not note:
 
 cons[k]=(v,note if note else None)
 
-        conn.execute(f"""INSERT INTO work_logs(user_id,room_id,work_date,status,comment,site_name,building,floor,area_name,room_type,room_code,
-            gel,essuie,papier,gel_note,essuie_note,papier_note)
-          VALUES(%s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-          (u["id"],room_id,status,traduire_francais((data.get("comment") or "")[:2000]),room["site"],room["building"],room["floor"],room["area"],
-           room["room_type"],room["code"],cons["gel"][0],cons["essuie"][0],cons["papier"][0],cons["gel"][1],cons["essuie"][1],cons["papier"][1]))
+    conn.execute(f"""INSERT INTO work_logs(user_id,room_id,work_date,status,comment,site_name,building,floor,area_name,room_type,room_code,
+        gel,essuie,papier,gel_note,essuie_note,papier_note)
+      VALUES(%s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+      (u["id"],room_id,status,traduire_francais((data.get("comment") or "")[:2000]),room["site"],room["building"],room["floor"],room["area"],
+       room["room_type"],room["code"],cons["gel"][0],cons["essuie"][0],cons["papier"][0],cons["gel"][1],cons["essuie"][1],cons["papier"][1]))
     return jsonify(ok=True)
 
 # ---------------------------------------------------------------- Données admin
