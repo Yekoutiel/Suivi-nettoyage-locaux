@@ -375,14 +375,16 @@ def save_work():
                 g=given.get(k) or {}; v=g.get("value"); note=(g.get("note") or "").strip()[:500]
                 if v not in CONS_VALUES:
                     return jsonify(error=f"Indiquez si « {CONS_LABELS[k]} » a été changé."),400
-if v=="autre":
-    if not note:
-        return jsonify(error=f"Précisez la raison pour « {CONS_LABELS[k]} »."),400
-    try:
-        note = traduire_francais(note)
-    except ValueError as e:
-        return jsonify(error=str(e)),503
 
+                if v=="autre":
+                    if not note:
+                        return jsonify(error=f"Précisez la raison pour « {CONS_LABELS[k]} »."),400
+                    try:
+                        note = traduire_francais(note)
+                    except ValueError as e:
+                        return jsonify(error=str(e)),503
+
+                cons[k]=(v,note if v=="autre" else None)
 cons[k]=(v,note if v=="autre" else None)
         conn.execute(f"""INSERT INTO work_logs(user_id,room_id,work_date,status,comment,site_name,building,floor,area_name,room_type,room_code,
             gel,essuie,papier,gel_note,essuie_note,papier_note)
