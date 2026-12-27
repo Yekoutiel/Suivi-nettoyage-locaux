@@ -100,8 +100,9 @@ async function translateInterface(){
         if(r.translations?.[j])n.nodeValue=r.translations[j];
       });
     }catch(err){
-      console.error('Traduction interface :',err);
-      return;
+console.error('Traduction interface :',err);
+alert('Erreur de traduction : '+err.message);
+return;
     }
   }
 }
