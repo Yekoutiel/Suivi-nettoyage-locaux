@@ -149,6 +149,36 @@ def traduire_textes(textes, target_lang="FR"):
     except Exception as e:
         print("ERREUR DEEPL :", repr(e), flush=True)
         raise ValueError("Échec de la traduction automatique.") from e
+@app.get("/api/deepl-languages")
+def deepl_languages():
+    cle = os.environ.get("DEEPL_AUTH_KEY")
+
+    if not cle:
+        return jsonify(error="Clé DeepL manquante."), 503
+
+    url = "https://api-free.deepl.com/v3/languages?resource=translate_text"
+
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": "DeepL-Auth-Key " + cle},
+            method="GET"
+        )
+
+        with urllib.request.urlopen(req, timeout=20) as response:
+            langues = json.loads(response.read().decode("utf-8"))
+
+        disponibles = [
+            {"code": x["lang"], "name": x["name"]}
+            for x in langues
+            if x.get("usable_as_target")
+        ]
+
+        return jsonify(languages=disponibles)
+
+    except Exception as e:
+        print("ERREUR LANGUES DEEPL :", repr(e), flush=True)
+        return jsonify(error="Impossible de récupérer les langues DeepL."), 503
 def db():
     if not DATABASE_URL:
         raise RuntimeError("La variable DATABASE_URL n'est pas configurée.")
@@ -287,7 +317,7 @@ def send_reset_email(to_email, link):
 def translate_ui():
     d = request.get_json(force=True) or {}
     target = str(d.get("target") or "FR").upper()
-    allowed = {"FR", "EN", "ES", "PT", "DE", "IT", "NL", "PL", "RO"}
+    allowed = {"FR", "EN", "ES", "PT", "DE", "IT", "NL", "PL", "RO", "AR", "AF", "HA", "IG", "LN", "MG", "ST", "SW", "TN", "WO", "XH", "ZU"}
     texts = d.get("texts") or []
 
     if target not in allowed:
