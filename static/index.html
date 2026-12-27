@@ -140,7 +140,7 @@ function sitesView(){if(!data)return '<div class="card">Consultation des sites r
 /* ---------------------------------------------------------------- Mes interventions */
 function workView(){if(isAdmin())return `<section class="card"><h2>Suivi des interventions</h2><p>Les agents enregistrent les interventions sur les locaux qui leur sont affectés. Retrouvez les résultats dans Historique.</p><button data-go="history">Consulter l'historique</button></section>`;
 const all=overview.rooms||[],done=all.filter(r=>r.status==='fait').length,q=fold(workSearch);
-const todo=all.filter(r=>!r.status&&(!q||fold(`${r.name} ${r.code} ${loc(r)} ${r.room_type}`).includes(q)));
+const todo=all.filter(r=>!['fait','non_fait','anomalie'].includes(r.status)&&(!q||fold(`${r.name} ${r.code} ${loc(r)} ${r.room_type}`).includes(q)));
 return `<section class="card"><div class="row"><div><h2>Mes locaux du jour</h2><p style="margin:0">Reste <b>${all.length-done}</b> sur ${all.length} · ${done} réalisé(s) aujourd'hui</p></div><button class="secondary" data-go="dashboard">Voir mon récapitulatif</button></div><label>Rechercher un local<input id="workSearch" placeholder="Numéro, bâtiment, étage, zone..." value="${esc(workSearch)}"></label></section>${todo.map(workCard).join('')||`<section class="card"><p>${all.length?'Tous vos locaux du jour sont réalisés. Bravo ! La liste réapparaîtra demain.':'Aucune affectation.'}</p></section>`}`}
 function workCard(r){
 const d=draft[r.id],mode=d?d.mode:r.status;
