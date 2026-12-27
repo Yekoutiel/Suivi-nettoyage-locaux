@@ -317,7 +317,7 @@ def send_reset_email(to_email, link):
 def translate_ui():
     d = request.get_json(force=True) or {}
     target = str(d.get("target") or "FR").upper()
-   allowed = {"FR", "EN", "ES", "PT", "DE", "IT", "NL", "PL", "RO", "AR", "AF", "HA", "IG", "LN", "MG", "OM", "ST", "SW", "TN", "TS", "WO", "XH", "ZU"}
+    allowed = {"FR", "EN", "ES", "PT", "DE", "IT", "NL", "PL", "RO", "AR", "AF", "HA", "IG", "LN", "MG", "OM", "ST", "SW", "TN", "TS", "WO", "XH", "ZU"}
     texts = d.get("texts") or []
 
     if target not in allowed:
