@@ -107,6 +107,48 @@ def traduire_francais(texte):
     except Exception as e:
         print("ERREUR DEEPL :", repr(e), flush=True)
         raise ValueError("Échec de la traduction automatique.")
+def traduire_textes(textes, target_lang="FR"):
+    textes = [str(t or "").strip() for t in textes]
+    if not textes:
+        return []
+    if not any(textes):
+        return [""] * len(textes)
+
+    cle = os.environ.get("DEEPL_AUTH_KEY")
+    if not cle:
+        raise ValueError("Clé API DeepL manquante dans Render.")
+
+    params = [("text", t) for t in textes]
+    params.append(("target_lang", target_lang.upper()))
+    donnees = urllib.parse.urlencode(params).encode("utf-8")
+    url = "https://api-free.deepl.com/v2/translate"
+
+    try:
+        req = urllib.request.Request(
+            url,
+            data=donnees,
+            headers={
+                "Authorization": "DeepL-Auth-Key " + cle,
+                "Content-Type": "application/x-www-form-urlencoded"
+            },
+            method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=30) as response:
+            resultat = json.loads(response.read().decode("utf-8"))
+
+        traductions = [
+            x.get("text", "")
+            for x in resultat.get("translations", [])
+        ]
+
+        if len(traductions) != len(textes):
+            raise ValueError("Réponse de traduction incomplète.")
+
+        return traductions
+
+    except Exception as e:
+        print("ERREUR DEEPL :", repr(e), flush=True)
+        raise ValueError("Échec de la traduction automatique.") from e
 def db():
     if not DATABASE_URL:
         raise RuntimeError("La variable DATABASE_URL n'est pas configurée.")
@@ -241,6 +283,26 @@ def send_reset_email(to_email, link):
         if user: s.login(user, password or "")
         s.send_message(msg)
 
+@app.post("/api/translate-ui")
+def translate_ui():
+    d = request.get_json(force=True) or {}
+    target = str(d.get("target") or "FR").upper()
+    allowed = {"FR", "EN", "ES", "PT", "DE", "IT", "NL", "PL", "RO"}
+    texts = d.get("texts") or []
+
+    if target not in allowed:
+        return jsonify(error="Langue non prise en charge."), 400
+
+    if not isinstance(texts, list) or len(texts) > 40:
+        return jsonify(error="Lot de traduction invalide (40 textes maximum)."), 400
+
+    if any(not isinstance(x, str) or len(x) > 5000 for x in texts):
+        return jsonify(error="Texte de traduction invalide."), 400
+
+    try:
+        return jsonify(translations=traduire_textes(texts, target))
+    except ValueError as e:
+        return jsonify(error=str(e)), 503
 @app.get("/")
 def index():
     return app.send_static_file("index.html")
