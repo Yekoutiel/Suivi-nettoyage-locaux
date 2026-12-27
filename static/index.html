@@ -186,11 +186,39 @@ else if(d&&d.mode==='fait'){
 panel=`<div class="panel"><b>Consommables</b>${(r.consumables||[]).map(k=>{const c=d.cons[k]||{};return `<div class="cons"><div style="display:flex;align-items:center;gap:10px"><span style="font-size:32px">${CONS_ICON[k]}</span><b>${CONS[k]} changé ?</b></div><div class="seg"><button type="button" class="opt ${c.changed===true?'on':''}" data-cc="${r.id}:${k}:1">Oui</button><button type="button" class="opt ${c.changed===false?'on':''}" data-cc="${r.id}:${k}:0">Non</button></div>${c.changed===false?`<div class="seg">${Object.keys(REASON).map(v=>`<button type="button" class="opt ${c.reason===v?'on':''}" data-cr="${r.id}:${k}:${v}">${REASON[v]}</button>`).join('')}</div>${c.reason==='autre'?`<input data-cn="${r.id}:${k}" placeholder="Indiquez la raison" value="${esc(c.note||'')}">`:''}`:''}</div>`}).join('')}<div class="row" style="margin-top:14px"><button type="button" data-submit="${r.id}">Valider l'intervention</button><button type="button" class="ghost" data-cancel="${r.id}">Annuler</button></div></div>`;
 }
 else if(d&&d.mode==='anomalie'){
-panel=`<div class="panel"><label>Décrivez l'anomalie<textarea rows="3" data-cm="${r.id}" placeholder="Ex. fuite, local fermé à clé, matériel cassé...">${esc(d.comment||'')}</textarea></label><div class="row"><button type="button" data-submit="${r.id}">Enregistrer l'anomalie</button><button type="button" class="ghost" data-cancel="${r.id}">Annuler</button></div></div>`;
+panel=`<div class="panel">
+<label>Décrivez l'anomalie
+<textarea rows="3" data-cm="${r.id}" placeholder="Ex. fuite, local fermé à clé, matériel cassé...">${esc(d.comment||'')}</textarea>
+</label>
+<label>📷 Ajouter une photo
+<input type="file" accept="image/*" capture="environment" data-photo="${r.id}">
+</label>
+<div class="row">
+<button type="button" data-submit="${r.id}">Enregistrer l'anomalie</button>
+<button type="button" class="ghost" data-cancel="${r.id}">Annuler</button>
+</div>
+</div>`;
 }
 return `<section class="card todo"><div class="head"><div><b>${esc(r.name)}</b><small class="muted" style="display:block;margin-top:4px">${esc(loc(r))} · ${esc(r.room_type||'')}</small></div>${r.status&&!d?tag(r.status):''}</div><div class="choices">${choices}</div>${panel}</section>`;
 }
-async function saveWork(id,status,extra={}){try{await api('/api/work','POST',{room_id:Number(id),status,...extra});delete draft[id];note(status==='fait'?'Intervention validée — le local est retiré de votre liste du jour.':'Intervention enregistrée.');await refresh()}catch(err){note(err.message,true)}}
+async function saveWork(id,status,extra={}){
+try{
+let body;
+if(status==='anomalie'&&extra.photo){
+body=new FormData();
+body.append('room_id',Number(id));
+body.append('status',status);
+body.append('comment',extra.comment||'');
+body.append('photo',extra.photo);
+}else{
+body={room_id:Number(id),status,...extra};
+}
+await api('/api/work','POST',body);
+delete draft[id];
+note(status==='fait'?'Intervention validée — le local est retiré de votre liste du jour.':'Intervention enregistrée.');
+await refresh();
+}catch(err){note(err.message,true)}
+}
 function pick(id,s){
 const r=overview.rooms.find(x=>String(x.id)===String(id));
 if(!r)return;
@@ -222,7 +250,13 @@ return;
 saveWork(id,'non_fait',{comment});
 return;
 }
-if(d.mode==='anomalie'){saveWork(id,'anomalie',{comment:(d.comment||'').trim()});return}
+if(d.mode==='anomalie'){
+saveWork(id,'anomalie',{
+comment:(d.comment||'').trim(),
+photo:d.photo||null
+});
+return;
+}
 const out={};for(const k of r.consumables){const c=d.cons[k];
 if(!c||c.changed===undefined){note(`Indiquez si « ${CONS[k]} » a été changé.`,true);return}
 if(c.changed===false&&!c.reason){note(`« ${CONS[k]} » : choisissez une raison.`,true);return}
@@ -318,6 +352,11 @@ $$('[data-cc]').forEach(b=>b.onclick=()=>{const [id,k,v]=b.dataset.cc.split(':')
 $$('[data-cr]').forEach(b=>b.onclick=()=>{const [id,k,v]=b.dataset.cr.split(':');draft[id].cons[k].reason=v;render()});
 $$('[data-cn]').forEach(i=>i.oninput=()=>{const [id,k]=i.dataset.cn.split(':');draft[id].cons[k].note=i.value});
 $$('[data-cm]').forEach(i=>i.oninput=()=>{draft[i.dataset.cm].comment=i.value});
+$$('[data-photo]').forEach(i=>i.onchange=()=>{
+if(i.files&&i.files[0]){
+draft[i.dataset.photo].photo=i.files[0];
+}
+});
 $$('[data-submit]').forEach(b=>b.onclick=()=>submitWork(b.dataset.submit));
 $$('[data-cancel]').forEach(b=>b.onclick=()=>{delete draft[b.dataset.cancel];render()});
 // historique
