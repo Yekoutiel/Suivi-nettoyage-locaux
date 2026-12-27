@@ -9,6 +9,19 @@
 @media(max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}.split{grid-template-columns:1fr}.layout{grid-template-columns:1fr}.sidebar{padding:12px}.brand{margin:4px 8px 10px;font-size:17px}.nav{display:inline-block;width:auto;padding:10px;margin:3px;font-size:13px}.logout{margin-top:0}.main{padding:20px}}@media(max-width:520px){.grid,.form{grid-template-columns:1fr}.top{align-items:flex-start}h1{font-size:24px}.card{padding:16px}.choices{gap:6px}.choice{font-size:13px;padding:14px 4px}}
 </style>
 <div id="login" class="card hidden"><div class="eyebrow">Groupe hospitalier Nord-Essonne</div><h1>Bienvenue</h1>
+<label>Langue / Language
+<select id="appLanguage">
+<option value="FR">Français</option>
+<option value="EN">English</option>
+<option value="ES">Español</option>
+<option value="PT">Português</option>
+<option value="DE">Deutsch</option>
+<option value="IT">Italiano</option>
+<option value="NL">Nederlands</option>
+<option value="PL">Polski</option>
+<option value="RO">Română</option>
+</select>
+</label>
 <form id="loginForm"><p>Connectez-vous à votre espace de suivi.</p><label>Identifiant (matricule)<input id="loginUser" required autocomplete="username"></label><label>Mot de passe<input id="loginPass" type="password" required autocomplete="current-password"></label><button style="width:100%">Se connecter</button><div class="linkrow"><button type="button" id="toForgot">Mot de passe oublié ?</button></div></form>
 <form id="forgotForm" class="hidden"><p>Indiquez votre adresse e-mail ou votre matricule : un message vous permettant de choisir un nouveau code vous sera envoyé.</p><label>E-mail ou matricule<input id="forgotId" required></label><button style="width:100%">Recevoir le message</button><div class="linkrow"><button type="button" class="toLogin">← Retour à la connexion</button></div></form>
 <form id="resetForm" class="hidden"><p>Choisissez votre nouveau code (8 caractères minimum).</p><label>Nouveau code<input id="resetPass" type="password" minlength="8" required autocomplete="new-password"></label><label>Confirmer le code<input id="resetPass2" type="password" minlength="8" required autocomplete="new-password"></label><button style="width:100%">Enregistrer mon code</button><div class="linkrow"><button type="button" class="toLogin">← Retour à la connexion</button></div></form>
@@ -55,6 +68,43 @@ const typeOpt=(sel='')=>TYPES.map(t=>`<option ${t===sel?'selected':''}>${t}</opt
 const note=(msg,err=false)=>{$('#toast').innerHTML=`<div class="notice ${err?'error':''}">${esc(msg)}</div>`;setTimeout(()=>{$('#toast').innerHTML=''},7000)};
 const isAdmin=()=>user&&user.role==='admin';
 async function api(path,method='GET',body){let o={method,credentials:'same-origin'};if(body instanceof FormData)o.body=body;else if(body!==undefined){o.headers={'Content-Type':'application/json'};o.body=JSON.stringify(body)}let r=await fetch(path,o);let t=await r.text(),v;try{v=JSON.parse(t)}catch{v={error:t.slice(0,200)||'Réponse du serveur invalide'}}if(!r.ok)throw Error(v.error||`Erreur ${r.status}`);return v}
+      let uiLanguage='FR';
+      $('#appLanguage').onchange=async()=>{
+  uiLanguage=$('#appLanguage').value;
+  await translateInterface();
+};
+
+async function translateInterface(){
+  if(user?.role==='admin')return;
+  const lang=uiLanguage;
+  if(lang==='FR')return;
+
+  const walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);
+  const nodes=[];
+  while(walker.nextNode()){
+    const n=walker.currentNode;
+    if(n.nodeValue.trim() && !n.parentElement.closest('#appLanguage, .item, .notice, textarea, input, table td, script, style')){
+      nodes.push(n);
+    }
+  }
+
+  for(let i=0;i<nodes.length;i+=40){
+    const batch=nodes.slice(i,i+40);
+    try{
+      const r=await api('/api/translate-ui','POST',{
+        target:lang,
+        texts:batch.map(n=>{if(!n.datasetOriginal)n.datasetOriginal=n.nodeValue;return n.datasetOriginal})
+      });
+      if(lang!==uiLanguage)return;
+      batch.forEach((n,j)=>{
+        if(r.translations?.[j])n.nodeValue=r.translations[j];
+      });
+    }catch(err){
+      console.error('Traduction interface :',err);
+      return;
+    }
+  }
+}
 const get=id=>document.getElementById(id)?.value?.trim()||'';
 const loc=x=>[x.site,x.building&&'Bât. '+x.building,x.floor&&'Étage '+x.floor,x.area||x.area_name||x.zone].filter(Boolean).join(' · ');
 const tag=s=>s?`<span class="tag st-${s}">${ST[s]}</span>`:'<span class="tag">À renseigner</span>';
@@ -63,7 +113,7 @@ function downloadCsv(name,header,rows){const q=v=>'"'+String(v??'').replace(/"/g
 
 async function refresh(){overview=await api('/api/overview');if(isAdmin())data=await api('/api/admin/data');render()}
 function setPage(p){page=p;if(p==='history')hist.loaded=false;$$('.nav[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===p));render()}
-function render(){if(!user)return;if(user.must_change)page='profile';$$('.nav[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#title').textContent=PAGES[page];$('#view').innerHTML=({dashboard:dashboard,sites:sitesView,work:workView,history:historyView,stats:statsView,access:accessView,profile:profileView})[page]();bind()}
+function render(){if(!user)return;if(user.must_change)page='profile';$$('.nav[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#title').textContent=PAGES[page];$('#view').innerHTML=({dashboard:dashboard,sites:sitesView,work:workView,history:historyView,stats:statsView,access:accessView,profile:profileView})[page]();bind();translateInterface()}
 
 /* ---------------------------------------------------------------- Vue d'ensemble */
 function metricBtn(key,label,val){return `<button type="button" class="cardbtn ${dashSel===key?'sel':''}" data-dash="${key}"><span>${label}</span><strong>${val}</strong></button>`}
