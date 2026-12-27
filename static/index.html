@@ -20,6 +20,20 @@
 <option value="NL">Nederlands</option>
 <option value="PL">Polski</option>
 <option value="RO">Română</option>
+<option value="AR">العربية (Arabe)</option>
+<option value="AF">Afrikaans</option>
+<option value="HA">Haoussa</option>
+<option value="IG">Igbo</option>
+<option value="LN">Lingala</option>
+<option value="MG">Malgache</option>
+<option value="OM">Oromo</option>
+<option value="ST">Sesotho</option>
+<option value="SW">Swahili</option>
+<option value="TN">Tswana</option>
+<option value="TS">Tsonga</option>
+<option value="WO">Wolof</option>
+<option value="XH">Xhosa</option>
+<option value="ZU">Zoulou</option>
 </select>
 </label>
 <form id="loginForm"><p>Connectez-vous à votre espace de suivi.</p><label>Identifiant (matricule)<input id="loginUser" required autocomplete="username"></label><label>Mot de passe<input id="loginPass" type="password" required autocomplete="current-password"></label><button style="width:100%">Se connecter</button><div class="linkrow"><button type="button" id="toForgot">Mot de passe oublié ?</button></div></form>
@@ -68,9 +82,18 @@ const typeOpt=(sel='')=>TYPES.map(t=>`<option ${t===sel?'selected':''}>${t}</opt
 const note=(msg,err=false)=>{$('#toast').innerHTML=`<div class="notice ${err?'error':''}">${esc(msg)}</div>`;setTimeout(()=>{$('#toast').innerHTML=''},7000)};
 const isAdmin=()=>user&&user.role==='admin';
 async function api(path,method='GET',body){let o={method,credentials:'same-origin'};if(body instanceof FormData)o.body=body;else if(body!==undefined){o.headers={'Content-Type':'application/json'};o.body=JSON.stringify(body)}let r=await fetch(path,o);let t=await r.text(),v;try{v=JSON.parse(t)}catch{v={error:t.slice(0,200)||'Réponse du serveur invalide'}}if(!r.ok)throw Error(v.error||`Erreur ${r.status}`);return v}
-      let uiLanguage='FR';
-      $('#appLanguage').onchange=async()=>{
+let uiLanguage='FR';
+
+function applyLanguageDirection(){
+  document.documentElement.dir = uiLanguage === 'AR' ? 'rtl' : 'ltr';
+  document.documentElement.lang = uiLanguage.toLowerCase();
+}
+
+applyLanguageDirection();
+
+$('#appLanguage').onchange=async()=>{
   uiLanguage=$('#appLanguage').value;
+  applyLanguageDirection();
   await translateInterface();
 };
 
