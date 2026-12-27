@@ -251,6 +251,7 @@ def init_db():
             "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS gel_note TEXT",
             "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS essuie_note TEXT",
             "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS papier_note TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS photo BYTEA",
             "CREATE INDEX IF NOT EXISTS work_logs_date_idx ON work_logs(work_date)",
         ):
             conn.execute(stmt)
@@ -453,7 +454,13 @@ def overview():
 @login_required
 def save_work():
     u = current_user()
-    data = request.get_json(force=True)
+    if request.is_json:
+        data = request.get_json(force=True)
+        photo = None
+    else:
+        data = request.form
+        photo = request.files.get("photo")
+
     status = data.get("status")
 
     try:
@@ -466,6 +473,11 @@ def save_work():
 
     try:
         comment = traduire_francais((data.get("comment") or "")[:2000])
+        photo_data = None
+        if status == "anomalie" and photo:
+            photo_data = photo.read()
+            if len(photo_data) > 5 * 1024 * 1024:
+                return jsonify(error="La photo ne doit pas dépasser 5 Mo."), 400
 
         with db() as conn:
             allowed = conn.execute(
@@ -516,18 +528,19 @@ def save_work():
                 INSERT INTO work_logs(
                     user_id,room_id,work_date,status,comment,
                     site_name,building,floor,area_name,room_type,room_code,
-                    gel,essuie,papier,gel_note,essuie_note,papier_note
+                    gel,essuie,papier,gel_note,essuie_note,papier_note,photo
                 )
                 VALUES(
                     %s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,
-                    %s,%s,%s,%s,%s,%s
+                    %s,%s,%s,%s,%s,%s,%s
                 )
             """, (
                 u["id"], room_id, status, comment,
                 room["site"], room["building"], room["floor"], room["area"],
                 room["room_type"], room["code"],
                 cons["gel"][0], cons["essuie"][0], cons["papier"][0],
-                cons["gel"][1], cons["essuie"][1], cons["papier"][1]
+                cons["gel"][1], cons["essuie"][1], cons["papier"][1],
+                photo_data
             ))
 
     except ValueError as e:
