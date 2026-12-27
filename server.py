@@ -1048,7 +1048,9 @@ def admin_work_photo(work_id):
     if not row or not row["photo"]:
         return jsonify(error="Photo introuvable."), 404
 
-return Response(row["photo"], mimetype=row["photo_mime"] or "image/jpeg")
+    return Response(row["photo"], mimetype=row["photo_mime"] or "image/jpeg")
+
+
 @app.get("/api/admin/stats")
 @admin_required
 def stats():
