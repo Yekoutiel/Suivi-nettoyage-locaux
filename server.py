@@ -1018,18 +1018,33 @@ def history():
     if a.get("type"): outer.append("upper(COALESCE(w.room_type,r.room_type,'')) LIKE %s");op.append("%"+norm(a["type"])+"%")
     try: limit=min(int(a.get("limit","5000")),20000)
     except ValueError: limit=5000
-    sql=f"""SELECT to_char(w.updated_at AT TIME ZONE 'Europe/Paris','DD/MM/YYYY HH24:MI') validated_at,
+    sql=f"""SELECT w.id,to_char(w.updated_at AT TIME ZONE 'Europe/Paris','DD/MM/YYYY HH24:MI') validated_at,
         to_char(w.work_date,'DD/MM/YYYY') work_date,COALESCE(u.matricule,u.username) matricule,COALESCE(u.nom,'') nom,COALESCE(u.prenom,'') prenom,
         COALESCE(w.site_name,s.name,'') site,COALESCE(w.building,r.building,'') building,COALESCE(w.floor,r.floor,'') floor,
         COALESCE(w.area_name,a.name,'') zone,COALESCE(w.room_type,r.room_type,'') room_type,COALESCE(w.room_code,r.code,'') room_code,
-        w.status,COALESCE(w.comment,'') comment,w.gel,w.essuie,w.papier,w.gel_note,w.essuie_note,w.papier_note
+        w.status,COALESCE(w.comment,'') comment,w.gel,w.essuie,w.papier,w.gel_note,w.essuie_note,w.papier_note,
+CASE WHEN w.photo IS NOT NULL THEN TRUE ELSE FALSE END has_photo
         FROM ({inner}) w JOIN users u ON u.id=w.user_id LEFT JOIN rooms r ON r.id=w.room_id
         LEFT JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
         {"WHERE "+" AND ".join(outer) if outer else ""} ORDER BY w.updated_at DESC LIMIT %s"""
     with db() as conn:
         rows=conn.execute(sql,params+op+[limit]).fetchall()
     return jsonify(rows=rows)
+@app.get("/api/admin/work-photo/<int:work_id>")
+@admin_required
+def admin_work_photo(work_id):
+    from flask import Response
 
+    with db() as conn:
+        row = conn.execute(
+            "SELECT photo FROM work_logs WHERE id=%s",
+            (work_id,)
+        ).fetchone()
+
+    if not row or not row["photo"]:
+        return jsonify(error="Photo introuvable."), 404
+
+    return Response(row["photo"], mimetype="image/jpeg")
 @app.get("/api/admin/stats")
 @admin_required
 def stats():
