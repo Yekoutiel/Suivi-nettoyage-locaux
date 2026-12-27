@@ -252,6 +252,7 @@ def init_db():
             "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS essuie_note TEXT",
             "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS papier_note TEXT",
             "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS photo BYTEA",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS photo_mime TEXT",
             "CREATE INDEX IF NOT EXISTS work_logs_date_idx ON work_logs(work_date)",
         ):
             conn.execute(stmt)
@@ -474,8 +475,11 @@ def save_work():
     try:
         comment = traduire_francais((data.get("comment") or "")[:2000])
         photo_data = None
+        photo_mime = None
+
         if status == "anomalie" and photo:
             photo_data = photo.read()
+            photo_mime = photo.mimetype or "image/jpeg"
             if len(photo_data) > 5 * 1024 * 1024:
                 return jsonify(error="La photo ne doit pas dépasser 5 Mo."), 400
 
@@ -528,11 +532,11 @@ def save_work():
                 INSERT INTO work_logs(
                     user_id,room_id,work_date,status,comment,
                     site_name,building,floor,area_name,room_type,room_code,
-                    gel,essuie,papier,gel_note,essuie_note,papier_note,photo
+                    gel,essuie,papier,gel_note,essuie_note,papier_note,photo,photo_mime
                 )
                 VALUES(
                     %s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,
-                    %s,%s,%s,%s,%s,%s,%s
+                    %s,%s,%s,%s,%s,%s,%s,%s
                 )
             """, (
                 u["id"], room_id, status, comment,
@@ -540,7 +544,7 @@ def save_work():
                 room["room_type"], room["code"],
                 cons["gel"][0], cons["essuie"][0], cons["papier"][0],
                 cons["gel"][1], cons["essuie"][1], cons["papier"][1],
-                photo_data
+                photo_data, photo_mime
             ))
 
     except ValueError as e:
@@ -1037,14 +1041,14 @@ def admin_work_photo(work_id):
 
     with db() as conn:
         row = conn.execute(
-            "SELECT photo FROM work_logs WHERE id=%s",
+            "SELECT photo, photo_mime FROM work_logs WHERE id=%s",
             (work_id,)
         ).fetchone()
 
     if not row or not row["photo"]:
         return jsonify(error="Photo introuvable."), 404
 
-    return Response(row["photo"], mimetype="image/jpeg")
+return Response(row["photo"], mimetype=row["photo_mime"] or "image/jpeg")
 @app.get("/api/admin/stats")
 @admin_required
 def stats():
