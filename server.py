@@ -705,7 +705,25 @@ def assign_room():
 def unassign(aid):
     with db() as conn: conn.execute("DELETE FROM assignments WHERE id=%s",(aid,))
     return jsonify(ok=True)
+@app.delete("/api/admin/agents/<int:uid>/assignments")
+@admin_required
+def unassign_all_agent(uid):
+    with db() as conn:
+        agent = conn.execute(
+            "SELECT id FROM users WHERE id=%s AND role='agent'",
+            (uid,)
+        ).fetchone()
 
+        if not agent:
+            return jsonify(error="Agent introuvable."), 404
+
+        result = conn.execute(
+            "DELETE FROM assignments WHERE user_id=%s",
+            (uid,)
+        )
+
+    return jsonify(ok=True, deleted=result.rowcount)
+    
 @app.post("/api/admin/assignments/bulk")
 @admin_required
 def assign_bulk():
