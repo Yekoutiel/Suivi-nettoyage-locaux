@@ -684,6 +684,7 @@ def edit_agent(uid):
     return jsonify(ok=True)
 
 
+
 @app.delete("/api/admin/agents/<int:uid>")
 @admin_required
 def delete_agent(uid):
@@ -702,11 +703,12 @@ def delete_agent(uid):
         )
 
         conn.execute(
-            "DELETE FROM users WHERE id=%s AND role='agent'",
+            "UPDATE users SET active=FALSE WHERE id=%s AND role='agent'",
             (uid,)
         )
 
     return jsonify(ok=True)
+
 
 @app.post("/api/admin/agents/<int:uid>/reset-code")
 @admin_required
