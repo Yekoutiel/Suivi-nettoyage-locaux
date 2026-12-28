@@ -231,19 +231,22 @@ function outgoingView(){
           value="${esc(outgoingSearch)}">
       </label>
 
-      <div id="outgoingSelected">
-        ${outgoingSelected ? outgoingCard(outgoingSelected) : ''}
-      </div>
+
 
       <div id="outgoingResults">
-        ${results.length ? results.map(r => `
-          <button type="button" class="secondary"
-            data-outgoing-room="${r.id}"
-            style="width:100%;margin:5px 0;text-align:left">
-            Chambre ${esc(r.code)} — ${esc(r.site_name)}
-            ${r.building ? ' — '+esc(r.building) : ''}
-          </button>
-        `).join('') : '<p>Aucune chambre trouvée.</p>'}
+${results.length ? results.map(r => `
+  <div style="margin:5px 0">
+    <button type="button" class="secondary"
+      data-outgoing-room="${r.id}"
+      style="width:100%;text-align:left">
+      Chambre ${esc(r.code)} — ${esc(r.site_name)}
+      ${r.building ? ' — '+esc(r.building) : ''}
+    </button>
+    ${outgoingSelected && String(outgoingSelected.id)===String(r.id)
+      ? outgoingCard(r)
+      : ''}
+  </div>
+`).join('') : '<p>Aucune chambre trouvée.</p>'}
       </div>
 
     </section>
@@ -590,10 +593,16 @@ $$('[data-outgoing-room]').forEach(b=>{
       return;
     }
 
-    render();
+render();
+const fiche = document.querySelector(
+  `[data-outgoing-room="${id}"]`
+)?.parentElement;
+
+if(fiche){
+  fiche.scrollIntoView({behavior:'smooth', block:'nearest'});
+}
   };
 });
-
 
 $$('[data-outgoing-submit]').forEach(b=>{
   b.onclick=()=>{
