@@ -44,6 +44,7 @@
 <button class="nav active" data-page="dashboard">◈ &nbsp; Vue d'ensemble</button>
 <button class="nav" data-page="sites" data-admin>▦ &nbsp; Sites & zones</button>
 <button class="nav" data-page="work">✓ &nbsp; Mes interventions</button>
+<button class="nav" data-page="outgoing">🚪 &nbsp; Chambres sortantes</button>
 <button class="nav" data-page="history" data-admin>◷ &nbsp; Historique</button>
 <button class="nav" data-page="stats" data-admin>▤ &nbsp; Statistiques</button>
 <button class="nav" data-page="access" data-admin>⚙ &nbsp; Accès</button>
@@ -74,7 +75,7 @@ const CONS_ICON={
   papier:`<svg viewBox="0 0 64 64" width="48" height="48" fill="none" stroke="#12345A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><rect x="12" y="8" width="40" height="48" rx="5" fill="#EAF2FA"/><circle cx="32" cy="31" r="11" fill="white"/><circle cx="32" cy="31" r="4" fill="#C8DDF2"/><path d="M32 42v12h12" /></svg>`
 };
 
-const PAGES={dashboard:"Vue d'ensemble",sites:'Sites & zones',work:'Mes interventions',history:'Historique des prestations',stats:'Statistiques',access:'Accès',profile:'Mon compte'};
+const PAGES={dashboard:"Vue d'ensemble",sites:'Sites & zones',work:'Mes interventions',outgoing:'Chambres sortantes',history:'Historique des prestations',stats:'Statistiques',access:'Accès',profile:'Mon compte'};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fold=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const opt=(arr,selected='',label='name')=>arr.map(x=>`<option value="${esc(x.id)}" ${String(x.id)===String(selected)?'selected':''}>${esc(x[label])}</option>`).join('');
@@ -137,7 +138,7 @@ function downloadCsv(name,header,rows){const q=v=>'"'+String(v??'').replace(/"/g
 
 async function refresh(){overview=await api('/api/overview');if(isAdmin())data=await api('/api/admin/data');render()}
 function setPage(p){page=p;if(p==='history')hist.loaded=false;$$('.nav[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===p));render()}
-function render(){if(!user)return;if(user.must_change)page='profile';$$('.nav[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#title').textContent=PAGES[page];$('#view').innerHTML=({dashboard:dashboard,sites:sitesView,work:workView,history:historyView,stats:statsView,access:accessView,profile:profileView})[page]();bind();translateInterface()}
+function render(){if(!user)return;if(user.must_change)page='profile';$$('.nav[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));$('#title').textContent=PAGES[page];$('#view').innerHTML=({dashboard:dashboard,sites:sitesView,work:workView,outgoing:outgoingView,history:historyView,stats:statsView,access:accessView,profile:profileView})[page]();bind();translateInterface()}
 
 /* ---------------------------------------------------------------- Vue d'ensemble */
 function metricBtn(key,label,val){return `<button type="button" class="cardbtn ${dashSel===key?'sel':''}" data-dash="${key}"><span>${label}</span><strong>${val}</strong></button>`}
@@ -166,6 +167,54 @@ function workView(){if(isAdmin())return `<section class="card"><h2>Suivi des int
 const all=overview.rooms||[],done=all.filter(r=>r.status==='fait').length,q=fold(workSearch);
 const todo=all.filter(r=>!['fait','non_fait','anomalie'].includes(r.status)&&(!q||fold(`${r.name} ${r.code} ${loc(r)} ${r.room_type}`).includes(q)));
 return `<section class="card"><div class="row"><div><h2>Mes locaux du jour</h2><p style="margin:0">Reste <b>${all.length-done}</b> sur ${all.length} · ${done} réalisé(s) aujourd'hui</p></div><button class="secondary" data-go="dashboard">Voir mon récapitulatif</button></div><label>Rechercher un local<input id="workSearch" placeholder="Numéro, bâtiment, étage, zone..." value="${esc(workSearch)}"></label></section>${todo.map(workCard).join('')||`<section class="card"><p>${all.length?'Tous vos locaux du jour sont réalisés. Bravo ! La liste réapparaîtra demain.':'Aucune affectation.'}</p></section>`}`}
+
+let outgoingRooms = [];
+let outgoingSearch = '';
+let outgoingSelected = null;
+
+async function outgoingView(){
+  if(!outgoingRooms.length){
+    try{
+      const r = await api('/api/outgoing-rooms');
+      outgoingRooms = r.rooms || [];
+    }catch(err){
+      return `<section class="card"><p>${esc(err.message)}</p></section>`;
+    }
+  }
+
+  const q = fold(outgoingSearch);
+  const results = outgoingRooms.filter(r =>
+    !q || fold(String(r.code)).includes(q)
+  );
+
+  return `
+    <section class="card">
+      <h2>Chambres sortantes</h2>
+      <p>Recherchez une chambre par son numéro.</p>
+      <label>Numéro de chambre
+        <input id="outgoingSearch" placeholder="Exemple : 208"
+          value="${esc(outgoingSearch)}">
+      </label>
+      <div id="outgoingResults">
+        ${results.length ? results.map(r => `
+          <button type="button" class="secondary"
+            data-outgoing-room="${r.id}"
+            style="width:100%;margin:5px 0;text-align:left">
+            Chambre ${esc(r.code)} — ${esc(r.site_name)}
+            ${r.building ? ' — '+esc(r.building) : ''}
+          </button>
+        `).join('') : '<p>Aucune chambre trouvée.</p>'}
+      </div>
+      <div id="outgoingSelected">
+        ${outgoingSelected ? `
+          <p><b>Chambre sélectionnée :</b> ${esc(outgoingSelected.code)}</p>
+          <button id="saveOutgoing">Enregistrer comme chambre sortante réalisée</button>
+        ` : ''}
+      </div>
+    </section>
+  `;
+}
+
 function workCard(r){
 const d=draft[r.id];
 const performed=d?.performed;
@@ -202,14 +251,26 @@ function pickAnomaly(id,value){const d=draft[id]||{performed:undefined,has_anoma
 function submitWork(id){const d=draft[id];if(!d||d.performed===undefined||d.has_anomaly===undefined){note('Indiquez si la chambre a été réalisée et si une anomalie est présente.',true);return}saveWork(id,d)}
 
 /* ---------------------------------------------------------------- Historique (admin) */
-function historyStatus(x){if(x.auto_closed)return '<span class="tag st-non_fait">✕ Non réalisé — aucune action avant 22 h</span>';if(x.performed===true||x.performed===false){const main=x.performed?'<span class="tag st-fait">✓ Chambre réalisée</span>':'<span class="tag st-non_fait">✕ Chambre non réalisée</span>';return main+(x.has_anomaly?'<br><span class="tag st-anomalie" style="display:inline-block;margin-top:5px">⚠ Anomalie signalée</span>':'')}return tag(x.status)}
+
+function historyStatus(x){
+  if(x.comment?.startsWith('[CHAMBRE SORTANTE]')){
+    return '<span class="tag st-fait">✓ Chambre réalisée</span>';
+  }
+  if(x.auto_closed)return '<span class="tag st-non_fait">✕ Non réalisé — aucune action avant 22 h</span>';
+  if(x.performed===true||x.performed===false){
+    const main=x.performed?'<span class="tag st-fait">✓ Chambre réalisée</span>':'<span class="tag st-non_fait">✕ Chambre non réalisée</span>';
+    return main+(x.has_anomaly?'<br><span class="tag st-anomalie" style="display:inline-block;margin-top:5px">⚠ Anomalie signalée</span>':'');
+  }
+  return tag(x.status);
+}
+
 function historyComment(x){const parts=[];if(x.comment)parts.push(x.auto_closed?x.comment:(x.performed===false?'Non réalisée : ':'Commentaire : ')+x.comment);if(x.anomaly_comment)parts.push('Anomalie : '+x.anomaly_comment);return parts.map(v=>'<div>'+esc(v)+'</div>').join('')||'-'}
 function historyStatusText(x){if(x.auto_closed)return 'Non réalisé — aucune action avant 22 h';if(x.performed===true||x.performed===false)return (x.performed?'Chambre réalisée':'Chambre non réalisée')+(x.has_anomaly?' / Anomalie signalée':' / Sans anomalie');return ST[x.status]||x.status||''}
 function historyCommentText(x){return [x.comment?(x.auto_closed?x.comment:(x.performed===false?'Non réalisée : ':'Commentaire : ')+x.comment):'',x.anomaly_comment?'Anomalie : '+x.anomaly_comment:''].filter(Boolean).join(' | ')}
 function histTable(rows,limit=500){if(!rows.length)return '<p>Aucune prestation.</p>';const shown=rows.slice(0,limit);
-return `<div class="tablewrap"><table><tr><th>Date et heure de validation</th><th>Matricule</th><th>Site</th><th>Bâtiment</th><th>Étage</th><th>Zone</th><th>Type de local</th><th>Local</th><th>Statut</th><th>Gel hydroalcoolique</th><th>Essuie-mains</th><th>Papier toilette</th><th>Commentaire</th><th>Photo</th></tr>${shown.map(x=>`<tr><td>${esc(x.validated_at)}</td><td><b>${esc(x.matricule)}</b><br><small class="muted">${esc(x.nom)} ${esc(x.prenom)}</small></td><td>${esc(x.site)}</td><td>${esc(x.building)}</td><td>${esc(x.floor)}</td><td>${esc(x.zone)}</td><td>${esc(x.room_type)}</td><td>${esc(x.room_code)}</td><td>${historyStatus(x)}</td><td>${esc(consTxt(x.gel,x.gel_note))}</td><td>${esc(consTxt(x.essuie,x.essuie_note))}</td><td>${esc(consTxt(x.papier,x.papier_note))}</td><td>${historyComment(x)}</td><td>${x.has_photo?`<a href="/api/admin/work-photo/${x.id}" target="_blank">📷 Voir la photo</a>`:'-'}</td></tr>`).join('')}</table></div>${rows.length>limit?`<p class="muted">${limit} premières lignes affichées sur ${rows.length}. Affinez la recherche ou exportez le fichier.</p>`:''}`}
+return `<div class="tablewrap"><table><tr><th>Date et heure de validation</th><th>Matricule</th><th>Site</th><th>Bâtiment</th><th>Étage</th><th>Zone</th><th>Type de local</th><th>Type d'intervention</th><th>Local</th><th>Statut</th><th>Gel hydroalcoolique</th><th>Essuie-mains</th><th>Papier toilette</th><th>Commentaire</th><th>Photo</th></tr>${shown.map(x=>`<tr><td>${esc(x.validated_at)}</td><td><b>${esc(x.matricule)}</b><br><small class="muted">${esc(x.nom)} ${esc(x.prenom)}</small></td><td>${esc(x.site)}</td><td>${esc(x.building)}</td><td>${esc(x.floor)}</td><td>${esc(x.zone)}</td><td>${esc(x.room_type)}</td><td>${x.comment?.startsWith('[CHAMBRE SORTANTE]')?'<b>CHAMBRE SORTANTE</b>':'Intervention habituelle'}</td><td>${esc(x.room_code)}</td><td>${historyStatus(x)}</td><td>${esc(consTxt(x.gel,x.gel_note))}</td><td>${esc(consTxt(x.essuie,x.essuie_note))}</td><td>${esc(consTxt(x.papier,x.papier_note))}</td><td>${historyComment(x)}</td><td>${x.has_photo?`<a href="/api/admin/work-photo/${x.id}" target="_blank">📷 Voir la photo</a>`:'-'}</td></tr>`).join('')}</table></div>${rows.length>limit?`<p class="muted">${limit} premières lignes affichées sur ${rows.length}. Affinez la recherche ou exportez le fichier.</p>`:''}`}
 function historyView(){return `<section class="card" id="histBox"><div class="form"><label class="full">Rechercher (matricule, nom, site, bâtiment, étage, zone, local, statut, date, consommable…)<input id="histSearch" placeholder="Tapez n'importe quoi : A003, chambre, 20/12/2026, anomalie…" value="${esc(hist.q)}"></label><label>Du<input type="date" id="histFrom" value="${esc(hist.from)}"></label><label>Au<input type="date" id="histTo" value="${esc(hist.to)}"></label></div><div class="row" style="margin-top:10px"><span class="count" id="histCount"></span><button id="loadHistory" class="secondary">Actualiser</button><button id="exportHistory">Exporter en CSV</button></div></section><section class="card"><div id="historyRows"><p>Chargement…</p></div></section>`}
-const histText=x=>fold([x.validated_at,x.work_date,x.matricule,x.nom,x.prenom,x.site,x.building,x.floor,x.zone,x.room_type,x.room_code,ST[x.status],x.status,historyStatusText(x),x.comment,x.anomaly_comment,consTxt(x.gel,x.gel_note),consTxt(x.essuie,x.essuie_note),consTxt(x.papier,x.papier_note)].join(' | '));
+const histText=x=>fold([x.validated_at,x.work_date,x.matricule,x.nom,x.prenom,x.site,x.building,x.floor,x.zone,x.room_type,x.comment?.startsWith('[CHAMBRE SORTANTE]')?'Chambre sortante':'Intervention habituelle',x.room_code,ST[x.status],x.status,historyStatusText(x),x.comment,x.anomaly_comment,consTxt(x.gel,x.gel_note),consTxt(x.essuie,x.essuie_note),consTxt(x.papier,x.papier_note)].join(' | '));
 function histFiltered(){const terms=fold(hist.q).split(/\s+/).filter(Boolean);return terms.length?hist.rows.filter(x=>{const t=x._t??(x._t=histText(x));return terms.every(w=>t.includes(w))}):hist.rows}
 function drawHistory(){const rows=histFiltered();const el=$('#historyRows');if(!el)return;el.innerHTML=histTable(rows,500);$('#histCount').textContent=`${rows.length} prestation(s)${rows.length!==hist.rows.length?' sur '+hist.rows.length:''}`}
 async function loadHistory(){try{const q=new URLSearchParams();if(hist.from)q.set('date_from',hist.from);if(hist.to)q.set('date_to',hist.to);hist.rows=(await api('/api/admin/history?'+q)).rows;hist.loaded=true;drawHistory()}catch(err){note(err.message,true)}}
@@ -279,6 +340,49 @@ let ds=$('#delSite');if(ds){const box=$('#delRooms');const draw=()=>{const q=fol
 for(let [id,path,result] of [['importAgents','/api/admin/import/agents','agentResult'],['importRooms','/api/admin/import/rooms','roomResult'],['importAssignments','/api/admin/import/assignments','assignResult']]){let f=$('#'+id);if(f)f.onsubmit=async e=>{e.preventDefault();try{let r=await api(path,'POST',new FormData(f));let msg=`Lignes importées : ${r.imported??0}.${r.rooms!==undefined?' Locaux affectés : '+r.rooms+'.':''} ${r.total_errors||0} erreur(s).\n${(r.errors||[]).slice(0,10).join('\n')}`;if(id==='importAgents'&&r.created?.length){downloadCreated(r.created);msg+='\nFichier des matricules et codes provisoires téléchargé : conservez-le en lieu sûr.'}note(msg,!!r.total_errors);await refresh();tab='imports';render();$('#'+result).classList.remove('hidden');$('#'+result).textContent=msg}catch(err){note(err.message,true)}}}}
 
 function bind(){bindAdmin();
+
+// Chambres sortantes
+const outgoingInput = $('#outgoingSearch');
+if(outgoingInput){
+  outgoingInput.oninput = () => {
+    outgoingSearch = outgoingInput.value;
+    outgoingSelected = null;
+    render();
+    const n = $('#outgoingSearch');
+    if(n){
+      n.focus();
+      n.setSelectionRange(outgoingSearch.length,outgoingSearch.length);
+    }
+  };
+}
+
+$$('[data-outgoing-room]').forEach(b=>{
+  b.onclick = ()=>{
+    outgoingSelected = outgoingRooms.find(
+      r => String(r.id) === b.dataset.outgoingRoom
+    );
+    render();
+  };
+});
+
+const saveOutgoing = $('#saveOutgoing');
+if(saveOutgoing){
+  saveOutgoing.onclick = async ()=>{
+    if(!outgoingSelected)return;
+    try{
+      await api('/api/outgoing-room','POST',{
+        room_id: outgoingSelected.id
+      });
+      note('Chambre sortante enregistrée avec succès.');
+      outgoingSelected = null;
+      outgoingSearch = '';
+      render();
+    }catch(err){
+      note(err.message,true);
+    }
+  };
+}
+
 $$('[data-go]').forEach(b=>b.onclick=()=>setPage(b.dataset.go));$$('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;render()});
 {const a=$('#sitePick');if(a)a.onchange=()=>{site=a.value;zone='';render()};const b=$('#zonePick');if(b)b.onchange=()=>{zone=b.value;render()}}
 const keepFocus=(id,fn)=>{let e=$('#'+id);if(e)e.oninput=()=>{fn(e.value);let pos=e.selectionStart;render();let n=$('#'+id);n.focus();n.setSelectionRange(pos,pos)}};
