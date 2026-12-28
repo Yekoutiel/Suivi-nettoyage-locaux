@@ -49,10 +49,45 @@ def norm(s):
     return "".join(c for c in unicodedata.normalize("NFD", str(s or "")) if unicodedata.category(c) != "Mn").strip().upper()
 
 def consumables_for(room_type):
-    """Consommables à contrôler selon le type de local."""
+    """Règles de consommables selon les familles de locaux GHNE."""
     t = norm(room_type)
-    if "CIRCULATION" in t: return ["gel"]
-    if any(k in t for k in ("CHAMBRE", "SANITAIRE", "BOX")): return ["gel", "essuie", "papier"]
+
+    # Aucun consommable
+    if any(k in t for k in (
+        "BUREAUX ET ASSIMILES",
+        "ENTREPOSAGE",
+        "LOCAUX VIDOIRS",
+        "ASCENSEURS",
+        "ESCALIERS"
+    )):
+        return []
+
+    # Circulations Z1 : gel uniquement
+    if "CIRCULATIONS" in t:
+        return ["gel"]
+
+    # Chambres avec ou sans sanitaires
+    if "CHAMBRES" in t:
+        if "AVEC SANITAIRE" in t:
+            return ["gel", "papier", "essuie"]
+        if "SANS SANITAIRE" in t:
+            return ["gel", "essuie"]
+
+    # Sanitaires Z2 : trois consommables
+    if "SANITAIRES" in t:
+        return ["gel", "papier", "essuie"]
+
+    # Familles avec gel et essuie-mains
+    if any(k in t for k in (
+        "DETENTE",
+        "RESTAURATION",
+        "OFFICES ALIMENTAIRES",
+        "LABORATOIRES",
+        "LOCAUX DE SOINS",
+        "VESTIAIRES"
+    )):
+        return ["gel", "essuie"]
+
     return []
 
 def set_password(conn, uid, password, must_change=False):
