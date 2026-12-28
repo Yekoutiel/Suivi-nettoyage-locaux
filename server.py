@@ -476,9 +476,16 @@ def reset_password():
 # ---------------------------------------------------------------- Vue d'ensemble / interventions
 
 
+
 def cloturer_locaux_sans_action():
+    # HORAIRES DISPONIBLES :
+    # 8 H :
+    # heure_limite = 8
+
+    # 15 H 30 (version de réserve) :
+     heure_limite = 15.5
+
     with db() as conn:
-        # Évite que deux ouvertures simultanées créent des doublons
         conn.execute("SELECT pg_advisory_xact_lock(7002)")
 
         conn.execute(f"""
@@ -511,19 +518,10 @@ def cloturer_locaux_sans_action():
               AND u.active = TRUE
               AND u.role = 'agent'
               AND r.active = TRUE
-
-               HORAIRE 15 H 30 (VERSION EN RESERVE)
-               AND (
-                   EXTRACT(HOUR FROM NOW() AT TIME ZONE 'Europe/Paris') > 15
-                   OR (
-                       EXTRACT(HOUR FROM NOW() AT TIME ZONE 'Europe/Paris') = 15
-                       AND EXTRACT(MINUTE FROM NOW() AT TIME ZONE 'Europe/Paris') >= 30
-                   )
-               )
-
-              -- HORAIRE ACTIF : 8 H
-              -- AND EXTRACT(HOUR FROM NOW() AT TIME ZONE 'Europe/Paris') >= 8
-
+              AND (
+                  EXTRACT(HOUR FROM NOW() AT TIME ZONE 'Europe/Paris')
+                  + EXTRACT(MINUTE FROM NOW() AT TIME ZONE 'Europe/Paris') / 60.0
+              ) >= {heure_limite}
               AND NOT EXISTS (
                   SELECT 1
                   FROM work_logs w
