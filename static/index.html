@@ -166,103 +166,212 @@ function workView(){if(isAdmin())return `<section class="card"><h2>Suivi des int
 const all=overview.rooms||[],done=all.filter(r=>r.status==='fait').length,q=fold(workSearch);
 const todo=all.filter(r=>!['fait','non_fait','anomalie'].includes(r.status)&&(!q||fold(`${r.name} ${r.code} ${loc(r)} ${r.room_type}`).includes(q)));
 return `<section class="card"><div class="row"><div><h2>Mes locaux du jour</h2><p style="margin:0">Reste <b>${all.length-done}</b> sur ${all.length} · ${done} réalisé(s) aujourd'hui</p></div><button class="secondary" data-go="dashboard">Voir mon récapitulatif</button></div><label>Rechercher un local<input id="workSearch" placeholder="Numéro, bâtiment, étage, zone..." value="${esc(workSearch)}"></label></section>${todo.map(workCard).join('')||`<section class="card"><p>${all.length?'Tous vos locaux du jour sont réalisés. Bravo ! La liste réapparaîtra demain.':'Aucune affectation.'}</p></section>`}`}
-function workCard(r){
-const d=draft[r.id],mode=d?d.mode:r.status;
-const choices=['fait','non_fait','anomalie'].map(s=>`<button type="button" class="choice st-${s} ${mode===s?'on':''}" data-pick="${r.id}:${s}">${ST[s]}</button>`).join('');
-let panel='';
 
-if(d&&d.mode==='non_fait'){
-panel=`<div class="panel">
-<label>Pourquoi le local n'a-t-il pas été réalisé ? (obligatoire)
-<textarea rows="3" data-cm="${r.id}" placeholder="Expliquez librement, dans la langue de votre choix...">${esc(d.comment||'')}</textarea>
-</label>
-<div class="row">
-<button type="button" data-submit="${r.id}">Valider</button>
-<button type="button" class="ghost" data-cancel="${r.id}">Annuler</button>
+function workCard(r){
+const d=draft[r.id];
+const performed=d?.performed;
+const hasAnomaly=d?.has_anomaly;
+
+const choices=`
+<div class="panel">
+<b>Prestation réalisée ?</b>
+<div class="seg">
+<button type="button" class="opt ${performed===true?'on':''}" data-performed="${r.id}:1">Oui</button>
+<button type="button" class="opt ${performed===false?'on':''}" data-performed="${r.id}:0">Non</button>
+</div>
+
+<b style="display:block;margin-top:14px">Anomalie constatée ?</b>
+<div class="seg">
+<button type="button" class="opt ${hasAnomaly===true?'on':''}" data-anomaly="${r.id}:1">Oui</button>
+<button type="button" class="opt ${hasAnomaly===false?'on':''}" data-anomaly="${r.id}:0">Non</button>
 </div>
 </div>`;
+
+let panel='';
+
+if(d){
+panel=`<div class="panel">`;
+
+if(performed===false){
+panel+=`
+<label>Pourquoi la prestation n'a-t-elle pas été réalisée ?
+<textarea rows="3" data-cm="${r.id}" placeholder="Expliquez la raison...">${esc(d.comment||'')}</textarea>
+</label>`;
 }
-else if(d&&d.mode==='fait'){
-panel=`<div class="panel"><b>Consommables</b>${(r.consumables||[]).map(k=>{const c=d.cons[k]||{};return `<div class="cons"><div style="display:flex;align-items:center;gap:10px"><span style="font-size:32px">${CONS_ICON[k]}</span><b>${CONS[k]} changé ?</b></div><div class="seg"><button type="button" class="opt ${c.changed===true?'on':''}" data-cc="${r.id}:${k}:1">Oui</button><button type="button" class="opt ${c.changed===false?'on':''}" data-cc="${r.id}:${k}:0">Non</button></div>${c.changed===false?`<div class="seg">${Object.keys(REASON).map(v=>`<button type="button" class="opt ${c.reason===v?'on':''}" data-cr="${r.id}:${k}:${v}">${REASON[v]}</button>`).join('')}</div>${c.reason==='autre'?`<input data-cn="${r.id}:${k}" placeholder="Indiquez la raison" value="${esc(c.note||'')}">`:''}`:''}</div>`}).join('')}<div class="row" style="margin-top:14px"><button type="button" data-submit="${r.id}">Valider l'intervention</button><button type="button" class="ghost" data-cancel="${r.id}">Annuler</button></div></div>`;
+
+if(performed===true){
+panel+=`<b>Consommables</b>`;
+panel+=(r.consumables||[]).map(k=>{
+const c=d.cons?.[k]||{};
+return `<div class="cons">
+<div style="display:flex;align-items:center;gap:10px">
+<span style="font-size:32px">${CONS_ICON[k]}</span>
+<b>${CONS[k]} changé ?</b>
+</div>
+<div class="seg">
+<button type="button" class="opt ${c.changed===true?'on':''}" data-cc="${r.id}:${k}:1">Oui</button>
+<button type="button" class="opt ${c.changed===false?'on':''}" data-cc="${r.id}:${k}:0">Non</button>
+</div>
+${c.changed===false?`
+<div class="seg">${Object.keys(REASON).map(v=>`
+<button type="button" class="opt ${c.reason===v?'on':''}" data-cr="${r.id}:${k}:${v}">${REASON[v]}</button>
+`).join('')}</div>
+${c.reason==='autre'?`<input data-cn="${r.id}:${k}" placeholder="Indiquez la raison" value="${esc(c.note||'')}">`:''}
+`:''}
+</div>`;
+}).join('');
 }
-else if(d&&d.mode==='anomalie'){
-panel=`<div class="panel">
-<label>Décrivez l'anomalie
-<textarea rows="3" data-cm="${r.id}" placeholder="Ex. fuite, local fermé à clé, matériel cassé...">${esc(d.comment||'')}</textarea>
+
+if(hasAnomaly===true){
+panel+=`
+<label style="display:block;margin-top:14px">Description de l'anomalie
+<textarea rows="3" data-anomaly-comment="${r.id}" placeholder="Décrivez l'anomalie...">${esc(d.anomaly_comment||'')}</textarea>
 </label>
 <label>📷 Ajouter une photo
 <input type="file" accept="image/*" capture="environment" data-photo="${r.id}">
-</label>
-<div class="row">
-<button type="button" data-submit="${r.id}">Enregistrer l'anomalie</button>
+</label>`;
+}
+
+panel+=`
+<div class="row" style="margin-top:14px">
+<button type="button" data-submit="${r.id}">Enregistrer l'intervention</button>
 <button type="button" class="ghost" data-cancel="${r.id}">Annuler</button>
 </div>
 </div>`;
 }
-return `<section class="card todo"><div class="head"><div><b>${esc(r.name)}</b><small class="muted" style="display:block;margin-top:4px">${esc(loc(r))} · ${esc(r.room_type||'')}</small></div>${r.status&&!d?tag(r.status):''}</div><div class="choices">${choices}</div>${panel}</section>`;
+
+return `<section class="card todo">
+<div class="head">
+<div>
+<b>${esc(r.name)}</b>
+<small class="muted" style="display:block;margin-top:4px">${esc(loc(r))} · ${esc(r.room_type||'')}</small>
+</div>
+${r.status&&!d?tag(r.status):''}
+</div>
+${choices}
+${panel}
+</section>`;
 }
+
+
 async function saveWork(id,status,extra={}){
 try{
 let body;
-if(status==='anomalie'&&extra.photo){
+
+if(extra.photo){
 body=new FormData();
 body.append('room_id',Number(id));
-body.append('status',status);
+body.append('performed',String(extra.performed));
+body.append('has_anomaly',String(extra.has_anomaly));
 body.append('comment',extra.comment||'');
+body.append('anomaly_comment',extra.anomaly_comment||'');
+body.append('consumables',JSON.stringify(extra.consumables||{}));
 body.append('photo',extra.photo);
 }else{
-body={room_id:Number(id),status,...extra};
+body={
+room_id:Number(id),
+performed:extra.performed,
+has_anomaly:extra.has_anomaly,
+comment:extra.comment||'',
+anomaly_comment:extra.anomaly_comment||'',
+consumables:extra.consumables||{}
+};
 }
+
 await api('/api/work','POST',body);
+
 delete draft[id];
-note(status==='fait'?'Intervention validée — le local est retiré de votre liste du jour.':'Intervention enregistrée.');
+
+note('Intervention enregistrée.');
 await refresh();
-}catch(err){note(err.message,true)}
+
+}catch(err){
+note(err.message,true);
 }
+}
+
 function pick(id,s){
 const r=overview.rooms.find(x=>String(x.id)===String(id));
 if(!r)return;
 
-if(s==='non_fait'){
-draft[id]={mode:'non_fait',comment:'',cons:{}};
-render();
-return;
-}
-
-if(s==='fait'&&!(r.consumables||[]).length){
-saveWork(id,s);
-return;
-}
-
-draft[id]={
-mode:s,
-cons:draft[id]?.cons||{},
-comment:draft[id]?.comment||''
+const d=draft[id]||{
+performed:null,
+has_anomaly:null,
+comment:'',
+anomaly_comment:'',
+cons:{}
 };
+
+if(s==='performed'){
+d.performed=!d.performed;
+}else if(s==='anomaly'){
+d.has_anomaly=!d.has_anomaly;
+}
+
+draft[id]=d;
 render();
 }
-function submitWork(id){const d=draft[id],r=overview.rooms.find(x=>String(x.id)===String(id));if(!d||!r)return;if(d.mode==='non_fait'){
-const comment=(d.comment||'').trim();
-if(!comment){
-note('Veuillez expliquer pourquoi le local n’a pas été réalisé.',true);
+
+function submitWork(id){
+const d=draft[id];
+const r=overview.rooms.find(x=>String(x.id)===String(id));
+if(!d||!r)return;
+
+if(d.performed===null||d.performed===undefined||
+d.has_anomaly===null||d.has_anomaly===undefined){
+note('Indiquez si la prestation est réalisée et si une anomalie est constatée.',true);
 return;
 }
-saveWork(id,'non_fait',{comment});
+
+if(d.performed===false&&!(d.comment||'').trim()){
+note('Veuillez expliquer pourquoi la prestation n’a pas été réalisée.',true);
 return;
 }
-if(d.mode==='anomalie'){
-saveWork(id,'anomalie',{
+
+if(d.has_anomaly===true&&!(d.anomaly_comment||'').trim()&&!d.photo){
+note('Décrivez l’anomalie ou ajoutez une photo.',true);
+return;
+}
+
+const out={};
+
+if(d.performed){
+for(const k of (r.consumables||[])){
+const c=d.cons?.[k];
+
+if(!c||c.changed===undefined){
+note(`Indiquez si « ${CONS[k]} » a été changé.`,true);
+return;
+}
+
+if(c.changed===false&&!c.reason){
+note(`« ${CONS[k]} » : choisissez une raison.`,true);
+return;
+}
+
+if(c.reason==='autre'&&!(c.note||'').trim()){
+note(`« ${CONS[k]} » : indiquez la raison.`,true);
+return;
+}
+
+out[k]={
+value:c.changed?'change':c.reason,
+note:c.changed?'':(c.note||'').trim()
+};
+}
+}
+
+saveWork(id,d.has_anomaly?'anomalie':(d.performed?'fait':'non_fait'),{
+performed:d.performed,
+has_anomaly:d.has_anomaly,
 comment:(d.comment||'').trim(),
+anomaly_comment:(d.anomaly_comment||'').trim(),
+consumables:out,
 photo:d.photo||null
 });
-return;
 }
-const out={};for(const k of r.consumables){const c=d.cons[k];
-if(!c||c.changed===undefined){note(`Indiquez si « ${CONS[k]} » a été changé.`,true);return}
-if(c.changed===false&&!c.reason){note(`« ${CONS[k]} » : choisissez une raison.`,true);return}
-if(c.reason==='autre'&&!(c.note||'').trim()){note(`« ${CONS[k]} » : indiquez la raison.`,true);return}
-out[k]={value:c.changed?'change':c.reason,note:c.changed?'':(c.note||'').trim()}}
-saveWork(id,'fait',{consumables:out})}
+
+
 
 /* ---------------------------------------------------------------- Historique (admin) */
 function histTable(rows,limit=500){if(!rows.length)return '<p>Aucune prestation.</p>';const shown=rows.slice(0,limit);
@@ -506,10 +615,35 @@ render();
 });
 if(page==='dashboard'&&dashSel)loadDetail();
 
+
 // interventions
-$$('[data-pick]').forEach(b=>b.onclick=()=>{
-const [id,s]=b.dataset.pick.split(':');
-pick(id,s);
+
+$$('[data-performed]').forEach(b=>b.onclick=()=>{
+const [id,v]=b.dataset.performed.split(':');
+const d=draft[id]||{
+performed:null,
+has_anomaly:null,
+comment:'',
+anomaly_comment:'',
+cons:{}
+};
+d.performed=v==='1';
+draft[id]=d;
+render();
+});
+
+$$('[data-anomaly]').forEach(b=>b.onclick=()=>{
+const [id,v]=b.dataset.anomaly.split(':');
+const d=draft[id]||{
+performed:null,
+has_anomaly:null,
+comment:'',
+anomaly_comment:'',
+cons:{}
+};
+d.has_anomaly=v==='1';
+draft[id]=d;
+render();
 });
 
 $$('[data-cc]').forEach(b=>b.onclick=()=>{
@@ -536,6 +670,10 @@ draft[id].cons[k].note=i.value;
 
 $$('[data-cm]').forEach(i=>i.oninput=()=>{
 draft[i.dataset.cm].comment=i.value;
+});
+
+$$('[data-anomaly-comment]').forEach(i=>i.oninput=()=>{
+draft[i.dataset.anomalyComment].anomaly_comment=i.value;
 });
 
 $$('[data-photo]').forEach(i=>i.onchange=()=>{
