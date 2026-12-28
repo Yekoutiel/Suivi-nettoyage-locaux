@@ -212,21 +212,29 @@ function outgoingView(){
     `;
   }
 
-const q = fold(outgoingSearch);
-const results = outgoingRooms.filter(r =>
-  r.active !== false &&
-  fold(String(r.room_type || '')).includes('chambre') &&
-  (!q || fold(String(r.code)).includes(q))
-);
+  const q = fold(outgoingSearch);
+
+  const results = outgoingRooms.filter(r =>
+    r.active !== false &&
+    fold(String(r.room_type || '')).includes('chambre') &&
+    (!q || fold(String(r.code)).includes(q))
+  );
 
   return `
     <section class="card">
       <h2>Chambres sortantes</h2>
       <p>Recherchez une chambre par son numéro.</p>
+
       <label>Numéro de chambre
-        <input id="outgoingSearch" placeholder="Exemple : 208"
+        <input id="outgoingSearch"
+          placeholder="Exemple : 208"
           value="${esc(outgoingSearch)}">
       </label>
+
+      <div id="outgoingSelected">
+        ${outgoingSelected ? outgoingCard(outgoingSelected) : ''}
+      </div>
+
       <div id="outgoingResults">
         ${results.length ? results.map(r => `
           <button type="button" class="secondary"
@@ -237,13 +245,10 @@ const results = outgoingRooms.filter(r =>
           </button>
         `).join('') : '<p>Aucune chambre trouvée.</p>'}
       </div>
-<div id="outgoingSelected">
-  ${outgoingSelected ? outgoingCard(outgoingSelected) : ''}
-</div>
+
     </section>
   `;
 }
-
 
 function workCard(r){
 const d=draft[r.id];
