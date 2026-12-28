@@ -270,7 +270,7 @@ if(d){
  let parts='';
  if(performed===false) parts+=`<label>Pourquoi la chambre n'a-t-elle pas été réalisée ? (obligatoire)<textarea rows="2" data-cm="${r.id}" placeholder="Expliquez la raison...">${esc(d.comment||'')}</textarea></label>`;
  if(anomaly) parts+=`<label style="display:block;margin-top:12px">Décrivez l'anomalie (obligatoire)<textarea rows="3" data-ac="${r.id}" placeholder="Ex. fuite, matériel cassé, problème de propreté...">${esc(d.anomaly_comment||'')}</textarea></label><label>📷 Ajouter une photo (facultatif)<input type="file" accept="image/*" capture="environment" data-photo="${r.id}"></label>`;
- if(performed===true&&(r.consumables||[]).length) parts+=`<div style="margin-top:12px"><b>Consommables</b>${(r.consumables||[]).map(k=>{const c=d.cons[k]||{};return `<div class="cons"><div style="display:flex;align-items:center;gap:10px"><span style="display:inline-flex;align-items:center">${CONS_ICON[k]}</span><b>${CONS[k]} changé ?</b></div><div class="seg"><button type="button" class="opt ${c.changed===true?'on':''}" data-cc="${r.id}:${k}:1">Oui</button><button type="button" class="opt ${c.changed===false?'on':''}" data-cc="${r.id}:${k}:0">Non</button></div>${c.changed===false?`<div class="seg">${Object.keys(REASON).map(v=>`<button type="button" class="opt ${c.reason===v?'on':''}" data-cr="${r.id}:${k}:${v}">${REASON[v]}</button>`).join('')}</div>${c.reason==='autre'?`<input data-cn="${r.id}:${k}" placeholder="Indiquez la raison" value="${esc(c.note||'')}">`:''}`:''}</div>`}).join('')}</div>`;
+ if(performed===true&&(r.consumables||[]).length) parts+=`<div style="margin-top:12px"><b>Consommables</b>${(r.consumables||[]).map(k=>{const c=d.cons[k]||{};return `<div class="cons"><div style="display:flex;align-items:center;gap:10px">${CONS_ICON[k]}<b>${CONS[k]} changé ?</b></div><div class="seg"><button type="button" class="opt ${c.changed===true?'on':''}" data-cc="${r.id}:${k}:1">Oui</button><button type="button" class="opt ${c.changed===false?'on':''}" data-cc="${r.id}:${k}:0">Non</button></div>${c.changed===false?`<div class="seg">${Object.keys(REASON).map(v=>`<button type="button" class="opt ${c.reason===v?'on':''}" data-cr="${r.id}:${k}:${v}">${REASON[v]}</button>`).join('')}</div>${c.reason==='autre'?`<input data-cn="${r.id}:${k}" placeholder="Indiquez la raison" value="${esc(c.note||'')}">`:''}`:''}</div>`}).join('')}</div>`;
  if(performed!==undefined&&d.has_anomaly!==undefined) parts+=`<div class="row" style="margin-top:14px"><button type="button" data-submit="${r.id}">Valider et retirer de ma liste</button><button type="button" class="ghost" data-cancel="${r.id}">Annuler</button></div>`;
  panel=`<div class="panel">${anomalyChoices}${parts}</div>`;
 }
@@ -322,7 +322,7 @@ function outgoingCard(r){
           const c=d.cons[k]||{};
           return `<div class="cons">
             <div style="display:flex;align-items:center;gap:10px">
-              <span style="display:inline-flex;align-items:center">${CONS_ICON[k]}</span>
+              ${CONS_ICON[k]}
               <b>${CONS[k]} changé ?</b>
             </div>
             <div class="seg">
