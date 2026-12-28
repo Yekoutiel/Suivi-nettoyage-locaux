@@ -492,8 +492,11 @@ def overview():
             ch = conn.execute(f"SELECT status,COUNT(*) n FROM {latest_today_sql()} WHERE upper(rtype) LIKE %s GROUP BY status", ("%CHAMBRE%",)).fetchall()
             return jsonify(role="admin", rooms=rooms, agents=agents, today=logs, chambres=ch)
         rows = conn.execute(f"""
-          SELECT r.id,r.code,r.name,r.room_type,r.building,r.floor,s.name site,a.name area,
-            l.status,l.comment,l.gel,l.essuie,l.papier,l.gel_note,l.essuie_note,l.papier_note,
+        SELECT r.id,r.code,r.name,r.room_type,r.building,r.floor,s.name site,a.name area,
+            l.id log_id,
+            l.status,l.performed,l.has_anomaly,
+            l.comment,l.anomaly_comment,
+            l.gel,l.essuie,l.papier,l.gel_note,l.essuie_note,l.papier_note,
             to_char(l.updated_at AT TIME ZONE 'Europe/Paris','HH24:MI') done_at
           FROM assignments x JOIN rooms r ON r.id=x.room_id JOIN sites s ON s.id=r.site_id
           LEFT JOIN areas a ON a.id=r.area_id
@@ -507,8 +510,9 @@ def overview():
 
 
 @app.post("/api/work")
+@app.post("/api/work/<int:work_id>")
 @login_required
-def save_work():
+def save_work(work_id=None):
     u = current_user()
 
     if request.is_json:
@@ -636,25 +640,76 @@ def save_work():
 
                     cons[k] = (v, note if note else None)
 
-            conn.execute(f"""
-                INSERT INTO work_logs(
-                    user_id,room_id,work_date,status,comment,
-                    site_name,building,floor,area_name,room_type,room_code,
-                    gel,essuie,papier,gel_note,essuie_note,papier_note,
-                    photo,photo_mime,performed,has_anomaly,anomaly_comment
-                )
-                VALUES(
-                    %s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,
-                    %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
-                )
-            """, (
-                u["id"], room_id, status, comment,
-                room["site"], room["building"], room["floor"], room["area"],
-                room["room_type"], room["code"],
-                cons["gel"][0], cons["essuie"][0], cons["papier"][0],
-                cons["gel"][1], cons["essuie"][1], cons["papier"][1],
-                photo_data, photo_mime, performed, has_anomaly, anomaly_comment
-            ))
+            if work_id:
+
+                existing = conn.execute(f"""
+                    SELECT id FROM work_logs
+                    WHERE id=%s
+                    AND user_id=%s
+                    AND room_id=%s
+                    AND work_date={TODAY}
+                """, (work_id, u["id"], room_id)).fetchone()
+
+                if not existing:
+                    return jsonify(error="Intervention introuvable."), 404
+
+                conn.execute(f"""
+                    UPDATE work_logs SET
+                        status=%s,
+                        comment=%s,
+                        site_name=%s,
+                        building=%s,
+                        floor=%s,
+                        area_name=%s,
+                        room_type=%s,
+                        room_code=%s,
+                        gel=%s,
+                        essuie=%s,
+                        papier=%s,
+                        gel_note=%s,
+                        essuie_note=%s,
+                        papier_note=%s,
+                        photo=CASE WHEN %s THEN COALESCE(%s,photo) ELSE NULL END,
+                        photo_mime=CASE WHEN %s THEN COALESCE(%s,photo_mime) ELSE NULL END,
+                        performed=%s,
+                        has_anomaly=%s,
+                        anomaly_comment=%s,
+                        updated_at=NOW()
+                    WHERE id=%s
+                    AND user_id=%s
+                """, (
+                    status, comment,
+                    room["site"], room["building"], room["floor"],
+                    room["area"], room["room_type"], room["code"],
+                    cons["gel"][0], cons["essuie"][0], cons["papier"][0],
+                    cons["gel"][1], cons["essuie"][1], cons["papier"][1],
+                    has_anomaly, photo_data,
+                    has_anomaly, photo_mime,
+                    performed, has_anomaly, anomaly_comment,
+                    work_id, u["id"]
+                ))
+
+            else:
+
+                conn.execute(f"""
+                    INSERT INTO work_logs(
+                        user_id,room_id,work_date,status,comment,
+                        site_name,building,floor,area_name,room_type,room_code,
+                        gel,essuie,papier,gel_note,essuie_note,papier_note,
+                        photo,photo_mime,performed,has_anomaly,anomaly_comment
+                    )
+                    VALUES(
+                        %s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,
+                        %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
+                    )
+                """, (
+                    u["id"], room_id, status, comment,
+                    room["site"], room["building"], room["floor"],
+                    room["area"], room["room_type"], room["code"],
+                    cons["gel"][0], cons["essuie"][0], cons["papier"][0],
+                    cons["gel"][1], cons["essuie"][1], cons["papier"][1],
+                    photo_data, photo_mime, performed, has_anomaly, anomaly_comment
+                ))
 
     except ValueError as e:
         return jsonify(error=str(e)), 503
