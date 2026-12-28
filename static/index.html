@@ -260,6 +260,7 @@ ${results.length ? results.map(r => `
 
 function workCard(r){
 const d=draft[r.id];
+if(d&&!d.cons)d.cons={};
 const performed=d?.performed;
 const anomaly=!!d?.has_anomaly;
 const yesNo=(key,val,label,cls)=>`<button type="button" class="choice ${cls} ${val===key?'on':''}" data-${key==='true'?'performed':'anomaly'}="${r.id}:${val}">${label}</button>`;
@@ -278,6 +279,7 @@ return `<section class="card todo"><div class="head"><div><b>${esc(r.name)}</b><
 }
 function outgoingCard(r){
   const d=outgoingDraft[r.id];
+if(d&&!d.cons)d.cons={};
   const performed=d?.performed;
   const anomaly=!!d?.has_anomaly;
 
