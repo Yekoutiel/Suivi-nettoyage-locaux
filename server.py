@@ -483,7 +483,7 @@ def cloturer_locaux_sans_action():
     # heure_limite = 8
 
     # 15 H 30 (version de réserve) :
-     heure_limite = 15.5
+    heure_limite = 15.5
 
     with db() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(7002)")
