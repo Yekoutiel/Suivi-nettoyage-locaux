@@ -164,7 +164,7 @@ function sitesView(){if(!data)return '<div class="card">Consultation des sites r
 /* ---------------------------------------------------------------- Mes interventions */
 function workView(){if(isAdmin())return `<section class="card"><h2>Suivi des interventions</h2><p>Les agents enregistrent les interventions sur les locaux qui leur sont affectés. Retrouvez les résultats dans Historique.</p><button data-go="history">Consulter l'historique</button></section>`;
 const all=overview.rooms||[],done=all.filter(r=>r.status==='fait').length,q=fold(workSearch);
-const todo=all.filter(r=>!['fait','non_fait','anomalie'].includes(r.status)&&(!q||fold(`${r.name} ${r.code} ${loc(r)} ${r.room_type}`).includes(q)));
+const todo=all.filter(r=>!q||fold(`${r.name} ${r.code} ${loc(r)} ${r.room_type}`).includes(q));
 return `<section class="card"><div class="row"><div><h2>Mes locaux du jour</h2><p style="margin:0">Reste <b>${all.length-done}</b> sur ${all.length} · ${done} réalisé(s) aujourd'hui</p></div><button class="secondary" data-go="dashboard">Voir mon récapitulatif</button></div><label>Rechercher un local<input id="workSearch" placeholder="Numéro, bâtiment, étage, zone..." value="${esc(workSearch)}"></label></section>${todo.map(workCard).join('')||`<section class="card"><p>${all.length?'Tous vos locaux du jour sont réalisés. Bravo ! La liste réapparaîtra demain.':'Aucune affectation.'}</p></section>`}`}
 
 function workCard(r){
@@ -172,7 +172,7 @@ const d=draft[r.id];
 const performed=d?.performed;
 const hasAnomaly=d?.has_anomaly;
 
-const choices=`
+const choices=(!r.log_id||d)?`
 <div class="panel">
 <b>Prestation réalisée ?</b>
 <div class="seg">
@@ -185,7 +185,7 @@ const choices=`
 <button type="button" class="opt ${hasAnomaly===true?'on':''}" data-anomaly="${r.id}:1">Oui</button>
 <button type="button" class="opt ${hasAnomaly===false?'on':''}" data-anomaly="${r.id}:0">Non</button>
 </div>
-</div>`;
+</div>`:'';
 
 let panel='';
 
@@ -247,6 +247,7 @@ return `<section class="card todo">
 <small class="muted" style="display:block;margin-top:4px">${esc(loc(r))} · ${esc(r.room_type||'')}</small>
 </div>
 ${r.status&&!d?tag(r.status):''}
+${r.log_id&&!d?`<button type="button" class="secondary" data-edit="${r.id}">Modifier</button>`:''}
 </div>
 ${choices}
 ${panel}
@@ -278,11 +279,17 @@ consumables:extra.consumables||{}
 };
 }
 
-await api('/api/work','POST',body);
+const logId=draft[id]?.log_id;
+
+await api(
+    logId ? `/api/work/${logId}` : '/api/work',
+    'POST',
+    body
+);
 
 delete draft[id];
 
-note('Intervention enregistrée.');
+note(logId?'Intervention modifiée.':'Intervention enregistrée.');
 await refresh();
 
 }catch(err){
@@ -832,7 +839,33 @@ if(page==='dashboard'&&dashSel)loadDetail();
 
 
 // interventions
+$$('[data-edit]').forEach(b=>b.onclick=()=>{
+    const r=overview.rooms.find(x=>String(x.id)===String(b.dataset.edit));
+    if(!r)return;
 
+    const cons={};
+
+    (r.consumables||[]).forEach(k=>{
+        if(r[k]){
+            cons[k]={
+                changed:r[k]==='change',
+                reason:r[k]==='change'?'':r[k],
+                note:r[k+'_note']||''
+            };
+        }
+    });
+
+    draft[r.id]={
+        log_id:r.log_id,
+        performed:r.performed,
+        has_anomaly:r.has_anomaly,
+        comment:r.comment||'',
+        anomaly_comment:r.anomaly_comment||'',
+        cons:cons
+    };
+
+    render();
+});
 $$('[data-performed]').forEach(b=>b.onclick=()=>{
 const [id,v]=b.dataset.performed.split(':');
 const d=draft[id]||{
