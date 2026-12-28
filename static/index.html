@@ -171,6 +171,7 @@ return `<section class="card"><div class="row"><div><h2>Mes locaux du jour</h2><
 let outgoingRooms = [];
 let outgoingSearch = '';
 let outgoingSelected = null;
+let outgoingDraft = {};
 
 
 let outgoingLoading = false;
@@ -211,6 +212,7 @@ function outgoingView(){
 
 const q = fold(outgoingSearch);
 const results = outgoingRooms.filter(r =>
+  r.active !== false &&
   fold(String(r.room_type || '')).includes('chambre') &&
   (!q || fold(String(r.code)).includes(q))
 );
@@ -233,12 +235,9 @@ const results = outgoingRooms.filter(r =>
           </button>
         `).join('') : '<p>Aucune chambre trouvée.</p>'}
       </div>
-      <div id="outgoingSelected">
-        ${outgoingSelected ? `
-          <p><b>Chambre sélectionnée :</b> ${esc(outgoingSelected.code)}</p>
-          <button id="saveOutgoing">Enregistrer comme chambre sortante réalisée</button>
-        ` : ''}
-      </div>
+<div id="outgoingSelected">
+  ${outgoingSelected ? outgoingCard(outgoingSelected) : ''}
+</div>
     </section>
   `;
 }
@@ -261,6 +260,191 @@ if(d){
  panel=`<div class="panel">${anomalyChoices}${parts}</div>`;
 }
 return `<section class="card todo"><div class="head"><div><b>${esc(r.name)}</b><small class="muted" style="display:block;margin-top:4px">${esc(loc(r))} · ${esc(r.room_type||'')}</small></div></div>${performedChoices}${panel}</section>`;
+}
+function outgoingCard(r){
+  const d=outgoingDraft[r.id];
+  const performed=d?.performed;
+  const anomaly=!!d?.has_anomaly;
+
+  const performedChoices=`
+    <div class="choices">
+      <button type="button" class="choice st-fait ${performed===true?'on':''}" data-outgoing-performed="${r.id}:true">✓ Chambre réalisée</button>
+      <button type="button" class="choice st-non_fait ${performed===false?'on':''}" data-outgoing-performed="${r.id}:false">✕ Chambre non réalisée</button>
+    </div>`;
+
+  let panel='';
+
+  if(d){
+    const anomalyChoices=`
+      <div style="margin-top:12px">
+        <b>Une anomalie a-t-elle été constatée ?</b>
+        <div class="choices">
+          <button type="button" class="choice st-fait ${d.has_anomaly===false?'on':''}" data-outgoing-anomaly="${r.id}:false">Non</button>
+          <button type="button" class="choice st-anomalie ${anomaly?'on':''}" data-outgoing-anomaly="${r.id}:true">⚠ Oui, signaler une anomalie</button>
+        </div>
+      </div>`;
+
+    let parts='';
+
+    if(performed===false){
+      parts+=`<label>Pourquoi la chambre n'a-t-elle pas été réalisée ? (obligatoire)
+        <textarea rows="2" data-outgoing-cm="${r.id}" placeholder="Expliquez la raison...">${esc(d.comment||'')}</textarea>
+      </label>`;
+    }
+
+    if(anomaly){
+      parts+=`<label style="display:block;margin-top:12px">Décrivez l'anomalie (obligatoire)
+        <textarea rows="3" data-outgoing-ac="${r.id}" placeholder="Décrivez l'anomalie...">${esc(d.anomaly_comment||'')}</textarea>
+      </label>
+      <label>📷 Ajouter une photo (facultatif)
+        <input type="file" accept="image/*" capture="environment" data-outgoing-photo="${r.id}">
+      </label>`;
+    }
+
+    if(performed===true&&(r.consumables||[]).length){
+      parts+=`<div style="margin-top:12px"><b>Consommables</b>
+        ${(r.consumables||[]).map(k=>{
+          const c=d.cons[k]||{};
+          return `<div class="cons">
+            <div style="display:flex;align-items:center;gap:10px">
+              <span style="font-size:32px">${CONS_ICON[k]}</span>
+              <b>${CONS[k]} changé ?</b>
+            </div>
+            <div class="seg">
+              <button type="button" class="opt ${c.changed===true?'on':''}" data-outgoing-cc="${r.id}:${k}:1">Oui</button>
+              <button type="button" class="opt ${c.changed===false?'on':''}" data-outgoing-cc="${r.id}:${k}:0">Non</button>
+            </div>
+            ${c.changed===false?`
+              <div class="seg">
+                ${Object.keys(REASON).map(v=>`<button type="button" class="opt ${c.reason===v?'on':''}" data-outgoing-cr="${r.id}:${k}:${v}">${REASON[v]}</button>`).join('')}
+              </div>
+              ${c.reason==='autre'?`<input data-outgoing-cn="${r.id}:${k}" placeholder="Indiquez la raison" value="${esc(c.note||'')}">`:''}
+            `:''}
+          </div>`;
+        }).join('')}
+      </div>`;
+    }
+
+    if(performed!==undefined&&d.has_anomaly!==undefined){
+      parts+=`<div class="row" style="margin-top:14px">
+        <button type="button" data-outgoing-submit="${r.id}">Enregistrer la chambre sortante</button>
+        <button type="button" class="ghost" data-outgoing-cancel="${r.id}">Annuler</button>
+      </div>`;
+    }
+
+    panel=`<div class="panel">${anomalyChoices}${parts}</div>`;
+  }
+
+  return `<section class="card todo">
+    <div class="head">
+      <div>
+        <b>Chambre ${esc(r.code)}</b>
+        <small class="muted" style="display:block;margin-top:4px">
+          ${esc(r.site_name||'')} · ${esc(r.building||'')} · ${esc(r.floor||'')}
+        </small>
+      </div>
+    </div>
+    ${performedChoices}
+    ${panel}
+  </section>`;
+}
+async function saveOutgoingWork(id,d){
+  try{
+    const extra={
+      room_id:Number(id),
+      performed:d.performed,
+      has_anomaly:d.has_anomaly,
+      comment:d.comment||'',
+      anomaly_comment:d.anomaly_comment||'',
+      consumables:{}
+    };
+
+    if(d.performed){
+      const r=outgoingRooms.find(x=>String(x.id)===String(id));
+
+      for(const k of (r?.consumables||[])){
+        const c=d.cons[k];
+
+        if(!c||c.changed===undefined){
+          note(`Indiquez si « ${CONS[k]} » a été changé.`,true);
+          return;
+        }
+
+        if(c.changed===false&&!c.reason){
+          note(`« ${CONS[k]} » : choisissez une raison.`,true);
+          return;
+        }
+
+        if(c.reason==='autre'&&!(c.note||'').trim()){
+          note(`« ${CONS[k]} » : indiquez la raison.`,true);
+          return;
+        }
+
+        extra.consumables[k]={
+          value:c.changed?'change':c.reason,
+          note:c.changed?'':(c.note||'').trim()
+        };
+      }
+    }
+
+    if(d.performed===false&&!extra.comment.trim()){
+      note('Expliquez pourquoi la chambre n’a pas été réalisée.',true);
+      return;
+    }
+
+    if(d.has_anomaly&&!extra.anomaly_comment.trim()&&!d.photo){
+      note('Décrivez l’anomalie ou ajoutez une photo.',true);
+      return;
+    }
+
+    let body=extra;
+
+    if(d.photo){
+      body=new FormData();
+
+      for(const [k,v] of Object.entries(extra)){
+        body.append(k,typeof v==='object'?JSON.stringify(v):String(v));
+      }
+
+      body.append('photo',d.photo);
+    }
+
+    await api('/api/outgoing-room','POST',body);
+
+    delete outgoingDraft[id];
+    outgoingSelected=null;
+    outgoingSearch='';
+    note('Chambre sortante enregistrée avec succès.');
+    render();
+
+  }catch(err){
+    note(err.message,true);
+  }
+}
+function pickOutgoingPerformed(id,value){
+  const d=outgoingDraft[id]||{
+    performed:undefined,
+    has_anomaly:undefined,
+    comment:'',
+    anomaly_comment:'',
+    cons:{}
+  };
+  d.performed=value;
+  outgoingDraft[id]=d;
+  render();
+}
+
+function pickOutgoingAnomaly(id,value){
+  const d=outgoingDraft[id]||{
+    performed:undefined,
+    has_anomaly:undefined,
+    comment:'',
+    anomaly_comment:'',
+    cons:{}
+  };
+  d.has_anomaly=value;
+  outgoingDraft[id]=d;
+  render();
 }
 async function saveWork(id,d){
 try{
@@ -404,23 +588,19 @@ $$('[data-outgoing-room]').forEach(b=>{
 });
 
 
-const saveOutgoing = $('#saveOutgoing');
-if(saveOutgoing){
-  saveOutgoing.onclick = async ()=>{
-    if(!outgoingSelected)return;
-    try{
-      await api('/api/outgoing-room','POST',{
-        room_id: outgoingSelected.id
-      });
-      note('Chambre sortante enregistrée avec succès.');
-      outgoingSelected = null;
-      outgoingSearch = '';
-      render();
-    }catch(err){
-      note(err.message,true);
+$$('[data-outgoing-submit]').forEach(b=>{
+  b.onclick=()=>{
+    const id=b.dataset.outgoingSubmit;
+    const d=outgoingDraft[id];
+
+    if(!d||d.performed===undefined||d.has_anomaly===undefined){
+      note('Indiquez si la chambre est réalisée et si une anomalie est présente.',true);
+      return;
     }
+
+    saveOutgoingWork(id,d);
   };
-}
+});
 
 $$('[data-go]').forEach(b=>b.onclick=()=>setPage(b.dataset.go));$$('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;render()});
 {const a=$('#sitePick');if(a)a.onchange=()=>{site=a.value;zone='';render()};const b=$('#zonePick');if(b)b.onchange=()=>{zone=b.value;render()}}
@@ -430,6 +610,73 @@ keepFocus('roomSearch',v=>search=v);keepFocus('workSearch',v=>workSearch=v);
 for(let [id,path] of [['addAgent','/api/admin/agents'],['addSite','/api/admin/sites'],['addZone','/api/admin/areas'],['addRoom','/api/admin/rooms']]){const f=$('#'+id);if(f)f.onsubmit=e=>submit(e,path)}
 // vue d'ensemble
 $$('[data-dash]').forEach(b=>b.onclick=()=>{dashSel=dashSel===b.dataset.dash?'':b.dataset.dash;render()});if(page==='dashboard'&&dashSel)loadDetail();
+// Boutons des chambres sortantes
+$$('[data-outgoing-performed]').forEach(b=>{
+  b.onclick=()=>{
+    const [id,v]=b.dataset.outgoingPerformed.split(':');
+    pickOutgoingPerformed(id,v==='true');
+  };
+});
+
+$$('[data-outgoing-anomaly]').forEach(b=>{
+  b.onclick=()=>{
+    const [id,v]=b.dataset.outgoingAnomaly.split(':');
+    pickOutgoingAnomaly(id,v==='true');
+  };
+});
+$$('[data-outgoing-cm]').forEach(i=>{
+  i.oninput=()=>{
+    outgoingDraft[i.dataset.outgoingCm].comment=i.value;
+  };
+});
+
+$$('[data-outgoing-ac]').forEach(i=>{
+  i.oninput=()=>{
+    outgoingDraft[i.dataset.outgoingAc].anomaly_comment=i.value;
+  };
+});
+
+$$('[data-outgoing-photo]').forEach(i=>{
+  i.onchange=()=>{
+    if(i.files&&i.files[0]){
+      outgoingDraft[i.dataset.outgoingPhoto].photo=i.files[0];
+    }
+  };
+});
+$$('[data-outgoing-cc]').forEach(b=>{
+  b.onclick=()=>{
+    const [id,k,v]=b.dataset.outgoingCc.split(':');
+    const d=outgoingDraft[id];
+    const c=d.cons[k]??={};
+    c.changed=v==='1';
+    if(c.changed){
+      delete c.reason;
+      delete c.note;
+    }
+    render();
+  };
+});
+
+$$('[data-outgoing-cr]').forEach(b=>{
+  b.onclick=()=>{
+    const [id,k,v]=b.dataset.outgoingCr.split(':');
+    outgoingDraft[id].cons[k].reason=v;
+    render();
+  };
+});
+
+$$('[data-outgoing-cn]').forEach(i=>{
+  i.oninput=()=>{
+    const [id,k]=i.dataset.outgoingCn.split(':');
+    outgoingDraft[id].cons[k].note=i.value;
+  };
+});
+$$('[data-outgoing-cancel]').forEach(b=>{
+  b.onclick=()=>{
+    delete outgoingDraft[b.dataset.outgoingCancel];
+    render();
+  };
+});
 // interventions
 $$('[data-performed]').forEach(b=>b.onclick=()=>{const [id,v]=b.dataset.performed.split(':');pickPerformed(id,v==='true')});
 $$('[data-anomaly]').forEach(b=>b.onclick=()=>{const [id,v]=b.dataset.anomaly.split(':');pickAnomaly(id,v==='true')});
