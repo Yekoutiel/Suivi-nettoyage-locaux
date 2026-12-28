@@ -1328,10 +1328,10 @@ def outgoing_rooms():
 
     rooms = [dict(r) for r in rows]
 
-for room in rooms:
-    room["consumables"] = consumables_for(room["room_type"])
+    for room in rooms:
+        room["consumables"] = consumables_for(room["room_type"])
 
-return jsonify(rooms=rooms)
+    return jsonify(rooms=rooms)
 
 
 
