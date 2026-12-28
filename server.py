@@ -641,19 +641,71 @@ def add_agent():
 @app.patch("/api/admin/agents/<int:uid>")
 @admin_required
 def edit_agent(uid):
-    d=request.get_json(force=True)
-    pw=d.get("password") or ""
-    if pw and len(pw)<MIN_PWD: return jsonify(error=f"Le code doit contenir au moins {MIN_PWD} caractères."),400
+    d = request.get_json(force=True)
+    pw = d.get("password") or ""
+
+    if pw and len(pw) < MIN_PWD:
+        return jsonify(error=f"Le code doit contenir au moins {MIN_PWD} caractères."), 400
+
     try:
         with db() as conn:
-            cur=conn.execute("SELECT * FROM users WHERE id=%s AND role='agent'",(uid,)).fetchone()
-            if not cur: return jsonify(error="Agent introuvable."),404
-            pick=lambda k,old:((d.get(k) or "").strip() if k in d else (old or ""))
-            conn.execute("UPDATE users SET active=%s,email=%s,nom=%s,prenom=%s,telephone=%s WHERE id=%s",
-                (bool(d.get("active",cur["active"])),pick("email",cur["email"]) or None,pick("nom",cur["nom"]),pick("prenom",cur["prenom"]),pick("telephone",cur["telephone"]) or None,uid))
-            if pw: set_password(conn,uid,pw,False)
+            cur = conn.execute(
+                "SELECT * FROM users WHERE id=%s AND role='agent'",
+                (uid,)
+            ).fetchone()
+
+            if not cur:
+                return jsonify(error="Agent introuvable."), 404
+
+            pick = lambda k, old: (
+                (d.get(k) or "").strip() if k in d else (old or "")
+            )
+
+            conn.execute(
+                """UPDATE users
+                   SET active=%s,email=%s,nom=%s,prenom=%s,telephone=%s
+                   WHERE id=%s""",
+                (
+                    bool(d.get("active", cur["active"])),
+                    pick("email", cur["email"]) or None,
+                    pick("nom", cur["nom"]),
+                    pick("prenom", cur["prenom"]),
+                    pick("telephone", cur["telephone"]) or None,
+                    uid
+                )
+            )
+
+            if pw:
+                set_password(conn, uid, pw, False)
+
     except psycopg.errors.UniqueViolation:
-        return jsonify(error="Cette adresse e-mail est déjà utilisée."),409
+        return jsonify(error="Cette adresse e-mail est déjà utilisée."), 409
+
+    return jsonify(ok=True)
+
+
+@app.delete("/api/admin/agents/<int:uid>")
+@admin_required
+def delete_agent(uid):
+    with db() as conn:
+        agent = conn.execute(
+            "SELECT id FROM users WHERE id=%s AND role='agent'",
+            (uid,)
+        ).fetchone()
+
+        if not agent:
+            return jsonify(error="Agent introuvable."), 404
+
+        conn.execute(
+            "DELETE FROM assignments WHERE user_id=%s",
+            (uid,)
+        )
+
+        conn.execute(
+            "DELETE FROM users WHERE id=%s AND role='agent'",
+            (uid,)
+        )
+
     return jsonify(ok=True)
 
 @app.post("/api/admin/agents/<int:uid>/reset-code")
