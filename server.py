@@ -586,8 +586,7 @@ def save_work(work_id=None):
             if len(photo_data) > 5 * 1024 * 1024:
                 return jsonify(error="La photo ne doit pas dépasser 5 Mo."), 400
 
-        if has_anomaly and not anomaly_comment and not photo_data:
-            return jsonify(error="Ajoutez un commentaire ou une photo pour décrire l'anomalie."), 400
+
 
         with db() as conn:
             allowed = conn.execute(
@@ -639,20 +638,28 @@ def save_work(work_id=None):
                         note = traduire_francais(note)
 
                     cons[k] = (v, note if note else None)
+                    
+            existing_photo = False
 
             if work_id:
-
                 existing = conn.execute(f"""
-                    SELECT id FROM work_logs
+                    SELECT id, (photo IS NOT NULL) AS has_photo
+                    FROM work_logs
                     WHERE id=%s
-                    AND user_id=%s
-                    AND room_id=%s
-                    AND work_date={TODAY}
+                      AND user_id=%s
+                      AND room_id=%s
+                      AND work_date={TODAY}
                 """, (work_id, u["id"], room_id)).fetchone()
 
                 if not existing:
                     return jsonify(error="Intervention introuvable."), 404
 
+                existing_photo = existing["has_photo"]
+
+            if has_anomaly and not anomaly_comment and not photo_data and not existing_photo:
+                return jsonify(error="Ajoutez un commentaire ou une photo pour décrire l'anomalie."), 400
+
+            if work_id:
                 conn.execute(f"""
                     UPDATE work_logs SET
                         status=%s,
@@ -690,7 +697,6 @@ def save_work(work_id=None):
                 ))
 
             else:
-
                 conn.execute(f"""
                     INSERT INTO work_logs(
                         user_id,room_id,work_date,status,comment,
@@ -715,6 +721,9 @@ def save_work(work_id=None):
         return jsonify(error=str(e)), 503
 
     return jsonify(ok=True)
+
+
+
 
 
 # ---------------------------------------------------------------- Données admin
