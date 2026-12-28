@@ -374,10 +374,62 @@ photo:d.photo||null
 
 
 /* ---------------------------------------------------------------- Historique (admin) */
-function histTable(rows,limit=500){if(!rows.length)return '<p>Aucune prestation.</p>';const shown=rows.slice(0,limit);
-return `<div class="tablewrap"><table><tr><th>Date et heure de validation</th><th>Matricule</th><th>Site</th><th>Bâtiment</th><th>Étage</th><th>Zone</th><th>Type de local</th><th>Local</th><th>Statut</th><th>Gel hydroalcoolique</th><th>Essuie-mains</th><th>Papier toilette</th><th>Commentaire</th><th>Photo</th></tr>${shown.map(x=>`<tr><td>${esc(x.validated_at)}</td><td><b>${esc(x.matricule)}</b><br><small class="muted">${esc(x.nom)} ${esc(x.prenom)}</small></td><td>${esc(x.site)}</td><td>${esc(x.building)}</td><td>${esc(x.floor)}</td><td>${esc(x.zone)}</td><td>${esc(x.room_type)}</td><td>${esc(x.room_code)}</td><td>${tag(x.status)}</td><td>${esc(consTxt(x.gel,x.gel_note))}</td><td>${esc(consTxt(x.essuie,x.essuie_note))}</td><td>${esc(consTxt(x.papier,x.papier_note))}</td><td>${esc(x.comment)}</td><td>${x.has_photo?`<a href="/api/admin/work-photo/${x.id}" target="_blank">📷 Voir la photo</a>`:'-'}</td></tr>`).join('')}</table></div>${rows.length>limit?`<p class="muted">${limit} premières lignes affichées sur ${rows.length}. Affinez la recherche ou exportez le fichier.</p>`:''}`}
+function histTable(rows,limit=500){
+if(!rows.length)return '<p>Aucune prestation.</p>';
+const shown=rows.slice(0,limit);
+
+return `<div class="tablewrap"><table>
+<tr>
+<th>Date et heure de validation</th>
+<th>Matricule</th>
+<th>Site</th>
+<th>Bâtiment</th>
+<th>Étage</th>
+<th>Zone</th>
+<th>Type de local</th>
+<th>Local</th>
+<th>Prestation réalisée</th>
+<th>Anomalie constatée</th>
+<th>Consommables</th>
+<th>Commentaire</th>
+<th>Commentaire anomalie</th>
+<th>Photo</th>
+</tr>
+${shown.map(x=>`<tr>
+<td>${esc(x.validated_at)}</td>
+<td><b>${esc(x.matricule)}</b><br><small class="muted">${esc(x.nom)} ${esc(x.prenom)}</small></td>
+<td>${esc(x.site)}</td>
+<td>${esc(x.building)}</td>
+<td>${esc(x.floor)}</td>
+<td>${esc(x.zone)}</td>
+<td>${esc(x.room_type)}</td>
+<td>${esc(x.room_code)}</td>
+<td>${x.performed===true?'Oui':x.performed===false?'Non':'Ancienne donnée'}</td>
+<td>${x.has_anomaly===true?'Oui':x.has_anomaly===false?'Non':'Ancienne donnée'}</td>
+<td>
+Gel : ${esc(consTxt(x.gel,x.gel_note))}<br>
+Essuie-mains : ${esc(consTxt(x.essuie,x.essuie_note))}<br>
+Papier toilette : ${esc(consTxt(x.papier,x.papier_note))}
+</td>
+<td>${esc(x.comment)}</td>
+<td>${esc(x.anomaly_comment)}</td>
+<td>${x.has_photo?`<a href="/api/admin/work-photo/${x.id}" target="_blank">📷 Voir la photo</a>`:'-'}</td>
+</tr>`).join('')}
+</table></div>
+${rows.length>limit?`<p class="muted">${limit} premières lignes affichées sur ${rows.length}. Affinez la recherche ou exportez le fichier.</p>`:''}
+}
 function historyView(){return `<section class="card" id="histBox"><div class="form"><label class="full">Rechercher (matricule, nom, site, bâtiment, étage, zone, local, statut, date, consommable…)<input id="histSearch" placeholder="Tapez n'importe quoi : A003, chambre, 20/12/2026, anomalie…" value="${esc(hist.q)}"></label><label>Du<input type="date" id="histFrom" value="${esc(hist.from)}"></label><label>Au<input type="date" id="histTo" value="${esc(hist.to)}"></label></div><div class="row" style="margin-top:10px"><span class="count" id="histCount"></span><button id="loadHistory" class="secondary">Actualiser</button><button id="exportHistory">Exporter en CSV</button></div></section><section class="card"><div id="historyRows"><p>Chargement…</p></div></section>`}
-const histText=x=>fold([x.validated_at,x.work_date,x.matricule,x.nom,x.prenom,x.site,x.building,x.floor,x.zone,x.room_type,x.room_code,ST[x.status],x.status,x.comment,consTxt(x.gel,x.gel_note),consTxt(x.essuie,x.essuie_note),consTxt(x.papier,x.papier_note)].join(' | '));
+const histText=x=>fold([
+x.validated_at,x.work_date,x.matricule,x.nom,x.prenom,
+x.site,x.building,x.floor,x.zone,x.room_type,x.room_code,
+ST[x.status],x.status,
+x.performed===true?'prestation réalisée oui':'prestation réalisée non',
+x.has_anomaly===true?'anomalie constatée oui':'anomalie constatée non',
+x.comment,x.anomaly_comment,
+consTxt(x.gel,x.gel_note),
+consTxt(x.essuie,x.essuie_note),
+consTxt(x.papier,x.papier_note)
+].join(' | '));
 function histFiltered(){const terms=fold(hist.q).split(/\s+/).filter(Boolean);return terms.length?hist.rows.filter(x=>{const t=x._t??(x._t=histText(x));return terms.every(w=>t.includes(w))}):hist.rows}
 function drawHistory(){const rows=histFiltered();const el=$('#historyRows');if(!el)return;el.innerHTML=histTable(rows,500);$('#histCount').textContent=`${rows.length} prestation(s)${rows.length!==hist.rows.length?' sur '+hist.rows.length:''}`}
 async function loadHistory(){try{const q=new URLSearchParams();if(hist.from)q.set('date_from',hist.from);if(hist.to)q.set('date_to',hist.to);hist.rows=(await api('/api/admin/history?'+q)).rows;hist.loaded=true;drawHistory()}catch(err){note(err.message,true)}}
@@ -439,7 +491,6 @@ ${rows.map(r=>`
 }
 
 const pct=(a,b)=>b?Math.round(a*100/b)+' %':'—';
-function statTable(title,rows,first){rows.sort((a,b)=>b.total-a.total);return `<section class="card"><h2>${title}</h2>${rows.length?`<div class="tablewrap"><table><tr><th>${first}</th><th>Réalisés</th><th>Non réalisés</th><th>Anomalies</th><th>Total</th><th>Taux réalisé</th></tr>${rows.map(r=>`<tr><td>${esc(r.k||'Non renseigné')}</td><td>${r.fait}</td><td>${r.non_fait}</td><td>${r.anomalie}</td><td><b>${r.total}</b></td><td>${pct(r.fait,r.total)}</td></tr>`).join('')}</table></div>`:'<p>Aucune donnée sur la période.</p>'}</section>`}
 function consTable(title,rows,first){const m={};rows.forEach(r=>{const o=m[r.k]??={};const c=o[r.c]??={change:0,t:0};c.t+=r.n;if(r.v==='change')c.change+=r.n});
 const keys=Object.keys(m).sort((a,b)=>a.localeCompare(b,'fr',{numeric:true}));
 const cell=(o,k)=>o[k]?`${o[k].change} / ${o[k].t} <small class="muted">${pct(o[k].change,o[k].t)}</small>`:'—';
@@ -467,7 +518,7 @@ const anomalyNo=anomalies.find(x=>x.has_anomaly===false)?.n||0;
 const all=yes+no;
 
 const days=pivot(s.days).sort((a,b)=>a.k<b.k?-1:1);
-const max=Math.max(1,...days.map(d=>d.total));
+const max=Math.max(1,...days.map(d=>d.realise+d.non_realise));
 
 const consRows=Object.keys(CONS).map(k=>{
 const g=v=>s.consumables.find(x=>x.k===k&&x.v===v)?.n||0;
@@ -522,14 +573,12 @@ ${days.map(d=>`
 <div class="bar" title="${esc(d.k)} : ${d.realise} réalisées, ${d.non_realise} non réalisées, ${d.anomalie} anomalies">
 <i class="f" style="height:${d.realise*100/max}%"></i>
 <i class="n" style="height:${d.non_realise*100/max}%"></i>
-<i class="a" style="height:${d.anomalie*100/max}%"></i>
 </div>`).join('')}
 </div>
 
 <div class="legend">
 <span><b style="background:#12a05c"></b>Réalisées</span>
 <span><b style="background:#e08a00"></b>Non réalisées</span>
-<span><b style="background:#d83b3b"></b>Anomalies</span>
 <span>${esc(days[0].k)} → ${esc(days[days.length-1].k)} · max ${max}/jour</span>
 </div>`:'<p>Aucune donnée sur la période.</p>'}
 </section>
