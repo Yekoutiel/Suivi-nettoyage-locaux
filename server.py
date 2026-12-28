@@ -1307,6 +1307,93 @@ def export_assignments():
 # ---------------------------------------------------------------- Historique & statistiques
 DATE_RE=re.compile(r"\d{4}-\d{2}-\d{2}")
 
+@app.get("/api/outgoing-rooms")
+@login_required
+def outgoing_rooms():
+    with db() as conn:
+        rows = conn.execute("""
+            SELECT
+                r.id,
+                r.code,
+                r.building,
+                r.floor,
+                r.room_type,
+                s.name AS site_name
+            FROM rooms r
+            JOIN sites s ON s.id = r.site_id
+            WHERE r.active = TRUE
+              AND LOWER(COALESCE(r.room_type, '')) LIKE '%chambre%'
+            ORDER BY r.code
+        """).fetchall()
+
+    return jsonify(rooms=[dict(r) for r in rows])
+
+
+@app.post("/api/outgoing-room")
+@login_required
+def save_outgoing_room():
+    u = current_user()
+    data = request.get_json() or {}
+
+    try:
+        room_id = int(data.get("room_id"))
+    except (TypeError, ValueError):
+        return jsonify(error="Veuillez sélectionner une chambre."), 400
+
+    with db() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(7003)")
+
+        room = conn.execute("""
+            SELECT
+                r.id, r.code, r.building, r.floor, r.room_type,
+                s.name AS site_name, a.name AS area_name
+            FROM rooms r
+            JOIN sites s ON s.id = r.site_id
+            LEFT JOIN areas a ON a.id = r.area_id
+            WHERE r.id = %s
+              AND r.active = TRUE
+              AND LOWER(COALESCE(r.room_type, '')) LIKE '%chambre%'
+        """, (room_id,)).fetchone()
+
+        if not room:
+            return jsonify(error="Cette chambre est introuvable ou inactive."), 404
+
+        deja_faite = conn.execute("""
+            SELECT 1
+            FROM work_logs
+            WHERE room_id = %s
+              AND work_date = (""" + TODAY + """)
+              AND comment LIKE '[CHAMBRE SORTANTE]%%'
+        """, (room_id,)).fetchone()
+
+        if deja_faite:
+            return jsonify(error="Cette chambre sortante est déjà enregistrée aujourd'hui."), 409
+
+        conn.execute("""
+            INSERT INTO work_logs (
+                user_id, room_id, work_date, status, comment,
+                site_name, building, floor, area_name, room_type, room_code,
+                performed, has_anomaly, anomaly_comment
+            )
+            VALUES (
+                %s, %s, (""" + TODAY + """), 'fait', %s,
+                %s, %s, %s, %s, %s, %s,
+                TRUE, FALSE, ''
+            )
+        """, (
+            u["id"],
+            room_id,
+            "[CHAMBRE SORTANTE]",
+            room["site_name"],
+            room["building"],
+            room["floor"],
+            room["area_name"],
+            room["room_type"],
+            room["code"]
+        ))
+
+    return jsonify(message="Chambre sortante enregistrée avec succès.")
+
 
 @app.get("/api/admin/history")
 @admin_required
