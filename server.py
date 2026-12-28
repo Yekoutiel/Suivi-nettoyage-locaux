@@ -474,6 +474,66 @@ def reset_password():
     return jsonify(ok=True)
 
 # ---------------------------------------------------------------- Vue d'ensemble / interventions
+
+
+def cloturer_locaux_sans_action():
+    with db() as conn:
+        # Évite que deux ouvertures simultanées créent des doublons
+        conn.execute("SELECT pg_advisory_xact_lock(7002)")
+
+        conn.execute(f"""
+            INSERT INTO work_logs (
+                user_id, room_id, work_date, status, comment,
+                site_name, building, floor, area_name, room_type, room_code,
+                performed, has_anomaly, anomaly_comment
+            )
+            SELECT
+                x.user_id,
+                r.id,
+                ({TODAY} - 1),
+                'non_fait',
+                'Aucune action enregistrée la veille',
+                s.name,
+                r.building,
+                r.floor,
+                a.name,
+                r.room_type,
+                r.code,
+                FALSE,
+                FALSE,
+                ''
+            FROM assignments x
+            JOIN users u ON u.id = x.user_id
+            JOIN rooms r ON r.id = x.room_id
+            JOIN sites s ON s.id = r.site_id
+            LEFT JOIN areas a ON a.id = r.area_id
+            WHERE x.active = TRUE
+              AND u.active = TRUE
+              AND u.role = 'agent'
+              AND r.active = TRUE
+
+               HORAIRE 15 H 30 (VERSION EN RESERVE)
+               AND (
+                   EXTRACT(HOUR FROM NOW() AT TIME ZONE 'Europe/Paris') > 15
+                   OR (
+                       EXTRACT(HOUR FROM NOW() AT TIME ZONE 'Europe/Paris') = 15
+                       AND EXTRACT(MINUTE FROM NOW() AT TIME ZONE 'Europe/Paris') >= 30
+                   )
+               )
+
+              -- HORAIRE ACTIF : 8 H
+              -- AND EXTRACT(HOUR FROM NOW() AT TIME ZONE 'Europe/Paris') >= 8
+
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM work_logs w
+                  WHERE w.user_id = x.user_id
+                    AND w.room_id = r.id
+                    AND w.work_date = ({TODAY} - 1)
+              )
+        """)
+
+    
 def latest_today_sql():
     """Dernière saisie du jour pour chaque (agent, local)."""
     return f"""(SELECT DISTINCT ON (w.user_id,COALESCE(w.room_id,-w.id)) w.status,COALESCE(w.room_type,r.room_type,'') rtype
@@ -483,6 +543,7 @@ def latest_today_sql():
 @app.get("/api/overview")
 @login_required
 def overview():
+    cloturer_locaux_sans_action()
     u = current_user()
     with db() as conn:
         if u["role"] == "admin":
