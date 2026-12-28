@@ -1307,6 +1307,7 @@ def export_assignments():
 # ---------------------------------------------------------------- Historique & statistiques
 DATE_RE=re.compile(r"\d{4}-\d{2}-\d{2}")
 
+
 @app.get("/api/outgoing-rooms")
 @login_required
 def outgoing_rooms():
@@ -1318,15 +1319,15 @@ def outgoing_rooms():
                 r.building,
                 r.floor,
                 r.room_type,
+                r.active,
                 s.name AS site_name
             FROM rooms r
-            JOIN sites s ON s.id = r.site_id
-            WHERE r.active = TRUE
-              AND LOWER(COALESCE(r.room_type, '')) LIKE '%chambre%'
+            LEFT JOIN sites s ON s.id = r.site_id
             ORDER BY r.code
         """).fetchall()
 
     return jsonify(rooms=[dict(r) for r in rows])
+
 
 
 @app.post("/api/outgoing-room")
