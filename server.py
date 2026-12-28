@@ -505,10 +505,12 @@ def overview():
         for r in rows: r["consumables"] = consumables_for(r["room_type"])
         return jsonify(role="agent", rooms=rows)
 
+
 @app.post("/api/work")
 @login_required
 def save_work():
     u = current_user()
+
     if request.is_json:
         data = request.get_json(force=True)
         photo = None
@@ -516,30 +518,79 @@ def save_work():
         data = request.form
         photo = request.files.get("photo")
 
-    status = data.get("status")
-
     try:
         room_id = int(data.get("room_id"))
     except (TypeError, ValueError):
         return jsonify(error="Local invalide."), 400
 
-    if status not in STATUSES:
-        return jsonify(error="Statut invalide."), 400
+    def parse_bool(value):
+        if isinstance(value, bool):
+            return value
+        if value is None:
+            return None
+        value = str(value).strip().lower()
+        if value in ("true", "1", "oui", "yes"):
+            return True
+        if value in ("false", "0", "non", "no"):
+            return False
+        return None
+
+    # Nouveaux choix indépendants
+    if "performed" in data and "has_anomaly" in data:
+        performed = parse_bool(data.get("performed"))
+        has_anomaly = parse_bool(data.get("has_anomaly"))
+
+        if performed is None or has_anomaly is None:
+            return jsonify(error="Indiquez si la prestation est réalisée et s'il y a une anomalie."), 400
+
+    # Compatibilité avec l'ancien formulaire
+    else:
+        old_status = data.get("status")
+
+        if old_status not in STATUSES:
+            return jsonify(error="Statut invalide."), 400
+
+        performed = {
+            "fait": True,
+            "non_fait": False,
+            "anomalie": None
+        }[old_status]
+
+        has_anomaly = old_status == "anomalie"
+
+    # Le champ status reste renseigné pour les anciens écrans
+    if has_anomaly:
+        status = "anomalie"
+    elif performed:
+        status = "fait"
+    else:
+        status = "non_fait"
 
     try:
         comment = traduire_francais((data.get("comment") or "")[:2000])
+        anomaly_comment = traduire_francais(
+            (data.get("anomaly_comment") or "")[:2000]
+        )
+
         photo_data = None
         photo_mime = None
 
-        if status == "anomalie" and photo:
+        if has_anomaly and photo:
             photo_data = photo.read()
             photo_mime = photo.mimetype or "image/jpeg"
+
             if len(photo_data) > 5 * 1024 * 1024:
                 return jsonify(error="La photo ne doit pas dépasser 5 Mo."), 400
 
+        if has_anomaly and not anomaly_comment and not photo_data:
+            return jsonify(error="Ajoutez un commentaire ou une photo pour décrire l'anomalie."), 400
+
         with db() as conn:
             allowed = conn.execute(
-                "SELECT 1 FROM assignments WHERE user_id=%s AND room_id=%s AND active=TRUE",
+                """
+                SELECT 1 FROM assignments
+                WHERE user_id=%s AND room_id=%s AND active=TRUE
+                """,
                 (u["id"], room_id)
             ).fetchone()
 
@@ -563,8 +614,11 @@ def save_work():
 
             cons = {k: (None, None) for k in CONS_KEYS}
 
-            if status == "fait":
+            if performed:
                 given = data.get("consumables") or {}
+
+                if isinstance(given, str):
+                    given = json.loads(given)
 
                 for k in consumables_for(room["room_type"]):
                     g = given.get(k) or {}
@@ -586,11 +640,12 @@ def save_work():
                 INSERT INTO work_logs(
                     user_id,room_id,work_date,status,comment,
                     site_name,building,floor,area_name,room_type,room_code,
-                    gel,essuie,papier,gel_note,essuie_note,papier_note,photo,photo_mime
+                    gel,essuie,papier,gel_note,essuie_note,papier_note,
+                    photo,photo_mime,performed,has_anomaly,anomaly_comment
                 )
                 VALUES(
                     %s,%s,{TODAY},%s,%s,%s,%s,%s,%s,%s,%s,
-                    %s,%s,%s,%s,%s,%s,%s,%s
+                    %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s
                 )
             """, (
                 u["id"], room_id, status, comment,
@@ -598,13 +653,14 @@ def save_work():
                 room["room_type"], room["code"],
                 cons["gel"][0], cons["essuie"][0], cons["papier"][0],
                 cons["gel"][1], cons["essuie"][1], cons["papier"][1],
-                photo_data, photo_mime
+                photo_data, photo_mime, performed, has_anomaly, anomaly_comment
             ))
 
     except ValueError as e:
         return jsonify(error=str(e)), 503
 
     return jsonify(ok=True)
+
 
 # ---------------------------------------------------------------- Données admin
 @app.get("/api/admin/data")
