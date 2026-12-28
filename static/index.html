@@ -175,6 +175,7 @@ let outgoingDraft = {};
 
 
 let outgoingLoading = false;
+let outgoingLoaded = false;
 let outgoingError = '';
 
 function loadOutgoingRooms(){
@@ -190,14 +191,15 @@ function loadOutgoingRooms(){
     .catch(err => {
       outgoingError = err.message;
     })
-    .finally(() => {
-      outgoingLoading = false;
-      render();
-    });
+.finally(() => {
+  outgoingLoading = false;
+  outgoingLoaded = true;
+  render();
+});
 }
 
 function outgoingView(){
-  if(!outgoingRooms.length){
+  if(!outgoingLoaded){
     if(!outgoingLoading && !outgoingError){
       loadOutgoingRooms();
     }
