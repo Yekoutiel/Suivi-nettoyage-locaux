@@ -304,6 +304,9 @@ def init_db():
             "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS papier_note TEXT",
             "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS photo BYTEA",
             "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS photo_mime TEXT",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS performed BOOLEAN",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS has_anomaly BOOLEAN",
+            "ALTER TABLE work_logs ADD COLUMN IF NOT EXISTS anomaly_comment TEXT",
             "CREATE INDEX IF NOT EXISTS work_logs_date_idx ON work_logs(work_date)",
         ):
             conn.execute(stmt)
