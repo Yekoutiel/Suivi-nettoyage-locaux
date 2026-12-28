@@ -1326,7 +1326,13 @@ def outgoing_rooms():
             ORDER BY r.code
         """).fetchall()
 
-    return jsonify(rooms=[dict(r) for r in rows])
+    rooms = [dict(r) for r in rows]
+
+for room in rooms:
+    room["consumables"] = consumables_for(room["room_type"])
+
+return jsonify(rooms=rooms)
+
 
 
 
@@ -1334,66 +1340,175 @@ def outgoing_rooms():
 @login_required
 def save_outgoing_room():
     u = current_user()
-    data = request.get_json() or {}
+
+    if request.is_json:
+        data = request.get_json(force=True)
+        photo = None
+    else:
+        data = request.form
+        photo = request.files.get("photo")
 
     try:
         room_id = int(data.get("room_id"))
     except (TypeError, ValueError):
         return jsonify(error="Veuillez sélectionner une chambre."), 400
 
-    with db() as conn:
-        conn.execute("SELECT pg_advisory_xact_lock(7003)")
+    def parse_bool(value):
+        if isinstance(value, bool):
+            return value
+        if value is None:
+            return None
+        value = str(value).strip().lower()
+        if value in ("true", "1", "oui", "yes"):
+            return True
+        if value in ("false", "0", "non", "no"):
+            return False
+        return None
 
-        room = conn.execute("""
-            SELECT
-                r.id, r.code, r.building, r.floor, r.room_type,
-                s.name AS site_name, a.name AS area_name
-            FROM rooms r
-            JOIN sites s ON s.id = r.site_id
-            LEFT JOIN areas a ON a.id = r.area_id
-            WHERE r.id = %s
-              AND r.active = TRUE
-              AND LOWER(COALESCE(r.room_type, '')) LIKE '%%chambre%%'
-        """, (room_id,)).fetchone()
+    performed = parse_bool(data.get("performed"))
+    has_anomaly = parse_bool(data.get("has_anomaly"))
 
-        if not room:
-            return jsonify(error="Cette chambre est introuvable ou inactive."), 404
+    if performed is None or has_anomaly is None:
+        return jsonify(error="Indiquez si la chambre est réalisée et si une anomalie est présente."), 400
 
-        deja_faite = conn.execute("""
-            SELECT 1
-            FROM work_logs
-            WHERE room_id = %s
-              AND work_date = (""" + TODAY + """)
-              AND comment LIKE '[CHAMBRE SORTANTE]%%'
-        """, (room_id,)).fetchone()
+    if has_anomaly:
+        status = "anomalie"
+    elif performed:
+        status = "fait"
+    else:
+        status = "non_fait"
 
-        if deja_faite:
-            return jsonify(error="Cette chambre sortante est déjà enregistrée aujourd'hui."), 409
+    try:
+        comment = traduire_francais(
+            (data.get("comment") or "")[:2000]
+        )
+        anomaly_comment = traduire_francais(
+            (data.get("anomaly_comment") or "")[:2000]
+        )
 
-        conn.execute("""
-            INSERT INTO work_logs (
-                user_id, room_id, work_date, status, comment,
-                site_name, building, floor, area_name, room_type, room_code,
-                performed, has_anomaly, anomaly_comment
-            )
-            VALUES (
-                %s, %s, (""" + TODAY + """), 'fait', %s,
-                %s, %s, %s, %s, %s, %s,
-                TRUE, FALSE, ''
-            )
-        """, (
-            u["id"],
-            room_id,
-            "[CHAMBRE SORTANTE]",
-            room["site_name"],
-            room["building"],
-            room["floor"],
-            room["area_name"],
-            room["room_type"],
-            room["code"]
-        ))
+        if performed is False and not comment.strip():
+            return jsonify(error="Expliquez pourquoi la chambre n'a pas été réalisée."), 400
 
-    return jsonify(message="Chambre sortante enregistrée avec succès.")
+        photo_data = None
+        photo_mime = None
+
+        if has_anomaly and photo:
+            photo_data = photo.read()
+            photo_mime = photo.mimetype or "image/jpeg"
+
+            if len(photo_data) > 5 * 1024 * 1024:
+                return jsonify(error="La photo ne doit pas dépasser 5 Mo."), 400
+
+        if has_anomaly and not anomaly_comment.strip() and not photo_data:
+            return jsonify(error="Ajoutez un commentaire ou une photo pour décrire l'anomalie."), 400
+
+        with db() as conn:
+            conn.execute("SELECT pg_advisory_xact_lock(7003)")
+
+            room = conn.execute("""
+                SELECT
+                    r.id,
+                    r.code,
+                    r.building,
+                    r.floor,
+                    r.room_type,
+                    s.name AS site_name,
+                    a.name AS area_name
+                FROM rooms r
+                JOIN sites s ON s.id = r.site_id
+                LEFT JOIN areas a ON a.id = r.area_id
+                WHERE r.id = %s
+                  AND r.active = TRUE
+                  AND LOWER(COALESCE(r.room_type, '')) LIKE '%%chambre%%'
+            """, (room_id,)).fetchone()
+
+            if not room:
+                return jsonify(error="Cette chambre est introuvable, inactive ou n'est pas de type chambre."), 404
+
+            deja_faite = conn.execute("""
+                SELECT 1
+                FROM work_logs
+                WHERE room_id = %s
+                  AND work_date = (""" + TODAY + """)
+                  AND comment LIKE '[CHAMBRE SORTANTE]%%'
+            """, (room_id,)).fetchone()
+
+            if deja_faite:
+                return jsonify(error="Cette chambre sortante est déjà enregistrée aujourd'hui."), 409
+
+            cons = {k: (None, None) for k in CONS_KEYS}
+
+            if performed:
+                given = data.get("consumables") or {}
+
+                if isinstance(given, str):
+                    given = json.loads(given)
+
+                for k in consumables_for(room["room_type"]):
+                    g = given.get(k) or {}
+                    v = g.get("value")
+                    note = (g.get("note") or "").strip()[:500]
+
+                    if v not in CONS_VALUES:
+                        return jsonify(error=f"Indiquez si « {CONS_LABELS[k]} » a été changé."), 400
+
+                    if v == "autre" and not note:
+                        return jsonify(error=f"Précisez la raison pour « {CONS_LABELS[k]} »."), 400
+
+                    if note:
+                        note = traduire_francais(note)
+
+                    cons[k] = (v, note if note else None)
+
+            outgoing_comment = "[CHAMBRE SORTANTE]"
+            if comment.strip():
+                outgoing_comment += " " + comment.strip()
+
+            conn.execute("""
+                INSERT INTO work_logs (
+                    user_id, room_id, work_date, status, comment,
+                    site_name, building, floor, area_name,
+                    room_type, room_code,
+                    gel, essuie, papier,
+                    gel_note, essuie_note, papier_note,
+                    photo, photo_mime,
+                    performed, has_anomaly, anomaly_comment
+                )
+                VALUES (
+                    %s, %s, (""" + TODAY + """), %s, %s,
+                    %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s
+                )
+            """, (
+                u["id"],
+                room_id,
+                status,
+                outgoing_comment,
+                room["site_name"],
+                room["building"],
+                room["floor"],
+                room["area_name"],
+                room["room_type"],
+                room["code"],
+                cons["gel"][0],
+                cons["essuie"][0],
+                cons["papier"][0],
+                cons["gel"][1],
+                cons["essuie"][1],
+                cons["papier"][1],
+                photo_data,
+                photo_mime,
+                performed,
+                has_anomaly,
+                anomaly_comment
+            ))
+
+    except ValueError as e:
+        return jsonify(error=str(e)), 503
+
+    return jsonify(ok=True, message="Chambre sortante enregistrée avec succès.")
+
 
 
 @app.get("/api/admin/history")
