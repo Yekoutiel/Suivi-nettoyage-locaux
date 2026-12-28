@@ -1184,38 +1184,108 @@ def export_assignments():
 # ---------------------------------------------------------------- Historique & statistiques
 DATE_RE=re.compile(r"\d{4}-\d{2}-\d{2}")
 
+
 @app.get("/api/admin/history")
 @admin_required
 def history():
-    a=request.args
-    day,dfrom,dto=a.get("day",""),a.get("date_from",""),a.get("date_to","")
-    where=[];params=[]
-    if day=="today": where.append(f"w.work_date={TODAY}")
-    elif DATE_RE.fullmatch(day): where.append("w.work_date=%s");params.append(day)
-    if DATE_RE.fullmatch(dfrom): where.append("w.work_date>=%s");params.append(dfrom)
-    if DATE_RE.fullmatch(dto): where.append("w.work_date<=%s");params.append(dto)
-    inner="SELECT w.* FROM work_logs w"+(" WHERE "+" AND ".join(where) if where else "")
-    if a.get("latest")=="1":   # dernière saisie de chaque local, par agent et par jour
-        inner+=" ORDER BY w.id"
-        inner=f"""SELECT DISTINCT ON (x.user_id,COALESCE(x.room_id,-x.id),x.work_date) x.* FROM ({inner}) x
-                  ORDER BY x.user_id,COALESCE(x.room_id,-x.id),x.work_date,x.updated_at DESC"""
-    outer=[];op=[]
-    if a.get("status") in STATUSES: outer.append("w.status=%s");op.append(a["status"])
-    if a.get("type"): outer.append("upper(COALESCE(w.room_type,r.room_type,'')) LIKE %s");op.append("%"+norm(a["type"])+"%")
-    try: limit=min(int(a.get("limit","5000")),20000)
-    except ValueError: limit=5000
-    sql=f"""SELECT w.id,to_char(w.updated_at AT TIME ZONE 'Europe/Paris','DD/MM/YYYY HH24:MI') validated_at,
-        to_char(w.work_date,'DD/MM/YYYY') work_date,COALESCE(u.matricule,u.username) matricule,COALESCE(u.nom,'') nom,COALESCE(u.prenom,'') prenom,
-        COALESCE(w.site_name,s.name,'') site,COALESCE(w.building,r.building,'') building,COALESCE(w.floor,r.floor,'') floor,
-        COALESCE(w.area_name,a.name,'') zone,COALESCE(w.room_type,r.room_type,'') room_type,COALESCE(w.room_code,r.code,'') room_code,
-        w.status,COALESCE(w.comment,'') comment,w.gel,w.essuie,w.papier,w.gel_note,w.essuie_note,w.papier_note,
-CASE WHEN w.photo IS NOT NULL THEN TRUE ELSE FALSE END has_photo
-        FROM ({inner}) w JOIN users u ON u.id=w.user_id LEFT JOIN rooms r ON r.id=w.room_id
-        LEFT JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
-        {"WHERE "+" AND ".join(outer) if outer else ""} ORDER BY w.updated_at DESC LIMIT %s"""
+    a = request.args
+    day, dfrom, dto = a.get("day", ""), a.get("date_from", ""), a.get("date_to", "")
+    where, params = [], []
+
+    if day == "today":
+        where.append(f"w.work_date={TODAY}")
+    elif DATE_RE.fullmatch(day):
+        where.append("w.work_date=%s")
+        params.append(day)
+
+    if DATE_RE.fullmatch(dfrom):
+        where.append("w.work_date>=%s")
+        params.append(dfrom)
+
+    if DATE_RE.fullmatch(dto):
+        where.append("w.work_date<=%s")
+        params.append(dto)
+
+    inner = "SELECT w.* FROM work_logs w" + (
+        " WHERE " + " AND ".join(where) if where else ""
+    )
+
+    if a.get("latest") == "1":
+        inner = f"""
+            SELECT DISTINCT ON (
+                x.user_id, COALESCE(x.room_id,-x.id), x.work_date
+            ) x.*
+            FROM ({inner}) x
+            ORDER BY
+                x.user_id,
+                COALESCE(x.room_id,-x.id),
+                x.work_date,
+                x.updated_at DESC
+        """
+
+    outer, op = [], []
+
+    if a.get("status") in STATUSES:
+        outer.append("w.status=%s")
+        op.append(a["status"])
+
+    if a.get("type"):
+        outer.append(
+            "upper(COALESCE(w.room_type,r.room_type,'')) LIKE %s"
+        )
+        op.append("%" + norm(a["type"]) + "%")
+
+    try:
+        limit = min(int(a.get("limit", "5000")), 20000)
+    except ValueError:
+        limit = 5000
+
+    sql = f"""
+        SELECT
+            w.id,
+            to_char(w.updated_at AT TIME ZONE 'Europe/Paris','DD/MM/YYYY HH24:MI') validated_at,
+            to_char(w.work_date,'DD/MM/YYYY') work_date,
+            COALESCE(u.matricule,u.username) matricule,
+            COALESCE(u.nom,'') nom,
+            COALESCE(u.prenom,'') prenom,
+            COALESCE(w.site_name,s.name,'') site,
+            COALESCE(w.building,r.building,'') building,
+            COALESCE(w.floor,r.floor,'') floor,
+            COALESCE(w.area_name,a.name,'') zone,
+            COALESCE(w.room_type,r.room_type,'') room_type,
+            COALESCE(w.room_code,r.code,'') room_code,
+
+            w.status,
+            w.performed,
+            w.has_anomaly,
+            COALESCE(w.comment,'') comment,
+            COALESCE(w.anomaly_comment,'') anomaly_comment,
+
+            w.gel,
+            w.essuie,
+            w.papier,
+            w.gel_note,
+            w.essuie_note,
+            w.papier_note,
+
+            CASE WHEN w.photo IS NOT NULL THEN TRUE ELSE FALSE END has_photo
+
+        FROM ({inner}) w
+        JOIN users u ON u.id=w.user_id
+        LEFT JOIN rooms r ON r.id=w.room_id
+        LEFT JOIN sites s ON s.id=r.site_id
+        LEFT JOIN areas a ON a.id=r.area_id
+
+        {"WHERE " + " AND ".join(outer) if outer else ""}
+        ORDER BY w.updated_at DESC
+        LIMIT %s
+    """
+
     with db() as conn:
-        rows=conn.execute(sql,params+op+[limit]).fetchall()
+        rows = conn.execute(sql, params + op + [limit]).fetchall()
+
     return jsonify(rows=rows)
+
 @app.get("/api/admin/work-photo/<int:work_id>")
 @admin_required
 def admin_work_photo(work_id):
@@ -1233,37 +1303,131 @@ def admin_work_photo(work_id):
     return Response(row["photo"], mimetype=row["photo_mime"] or "image/jpeg")
 
 
+
 @app.get("/api/admin/stats")
 @admin_required
 def stats():
-    d1=request.args.get("date_from") if DATE_RE.fullmatch(request.args.get("date_from","")) else None
-    d2=request.args.get("date_to") if DATE_RE.fullmatch(request.args.get("date_to","")) else None
-    cte=f"""WITH l AS (SELECT DISTINCT ON (w.user_id,COALESCE(w.room_id,-w.id),w.work_date) w.user_id,w.work_date,w.status,w.gel,w.essuie,w.papier,
-          COALESCE(w.site_name,s.name,'') site,COALESCE(w.room_type,r.room_type,'') rtype,
-          COALESCE(w.area_name,a.name,'') zone,COALESCE(w.floor,r.floor,'') floor
-          FROM work_logs w LEFT JOIN rooms r ON r.id=w.room_id LEFT JOIN sites s ON s.id=r.site_id LEFT JOIN areas a ON a.id=r.area_id
-          WHERE w.work_date BETWEEN COALESCE(%s::date,{TODAY}-29) AND COALESCE(%s::date,{TODAY})
-          ORDER BY w.user_id,COALESCE(w.room_id,-w.id),w.work_date,w.updated_at DESC) """
-    def q(conn,sql): return conn.execute(cte+sql,(d1,d2)).fetchall()
-    def cons_by(conn,col):
-        return q(conn," UNION ALL ".join(f"SELECT {col} k,'{c}' c,{c} v,COUNT(*) n FROM l WHERE {c} IS NOT NULL GROUP BY 1,3" for c in CONS_KEYS))
+    d1 = request.args.get("date_from") if DATE_RE.fullmatch(request.args.get("date_from", "")) else None
+    d2 = request.args.get("date_to") if DATE_RE.fullmatch(request.args.get("date_to", "")) else None
+
+    cte = f"""WITH l AS (
+        SELECT DISTINCT ON (
+            w.user_id,
+            COALESCE(w.room_id,-w.id),
+            w.work_date
+        )
+            w.user_id,
+            w.work_date,
+            w.status,
+            w.performed,
+            w.has_anomaly,
+            w.gel,
+            w.essuie,
+            w.papier,
+            COALESCE(w.site_name,s.name,'') site,
+            COALESCE(w.room_type,r.room_type,'') rtype,
+            COALESCE(w.area_name,a.name,'') zone,
+            COALESCE(w.floor,r.floor,'') floor
+        FROM work_logs w
+        LEFT JOIN rooms r ON r.id=w.room_id
+        LEFT JOIN sites s ON s.id=r.site_id
+        LEFT JOIN areas a ON a.id=r.area_id
+        WHERE w.work_date BETWEEN
+            COALESCE(%s::date,{TODAY}-29)
+            AND COALESCE(%s::date,{TODAY})
+        ORDER BY
+            w.user_id,
+            COALESCE(w.room_id,-w.id),
+            w.work_date,
+            w.updated_at DESC
+    ) """
+
+    def q(conn, sql):
+        return conn.execute(cte + sql, (d1, d2)).fetchall()
+
+    def cons_by(conn, col):
+        return q(conn, " UNION ALL ".join(
+            f"SELECT {col} k,'{c}' c,{c} v,COUNT(*) n FROM l WHERE {c} IS NOT NULL GROUP BY 1,3"
+            for c in CONS_KEYS
+        ))
+
     with db() as conn:
-        out=dict(
-            range=conn.execute(f"SELECT to_char(COALESCE(%s::date,{TODAY}-29),'YYYY-MM-DD') d1,to_char(COALESCE(%s::date,{TODAY}),'YYYY-MM-DD') d2",(d1,d2)).fetchone(),
-            totals=q(conn,"SELECT status,COUNT(*) n FROM l GROUP BY status"),
-            days=q(conn,"SELECT to_char(work_date,'YYYY-MM-DD') k,status,COUNT(*) n FROM l GROUP BY 1,2 ORDER BY 1"),
-            sites=q(conn,"SELECT site k,status,COUNT(*) n FROM l GROUP BY 1,2"),
-            types=q(conn,"SELECT rtype k,status,COUNT(*) n FROM l GROUP BY 1,2"),
-            agents=q(conn,"""SELECT COALESCE(u.matricule,u.username)||' · '||COALESCE(u.nom,'')||' '||COALESCE(u.prenom,'') k,l.status,COUNT(*) n
-                             FROM l JOIN users u ON u.id=l.user_id GROUP BY 1,2"""),
-            consumables=q(conn,"""SELECT 'gel' k,gel v,COUNT(*) n FROM l WHERE gel IS NOT NULL GROUP BY gel
-                                  UNION ALL SELECT 'essuie',essuie,COUNT(*) FROM l WHERE essuie IS NOT NULL GROUP BY essuie
-                                  UNION ALL SELECT 'papier',papier,COUNT(*) FROM l WHERE papier IS NOT NULL GROUP BY papier"""),
+        out = dict(
+            range=conn.execute(
+                f"""SELECT
+                    to_char(COALESCE(%s::date,{TODAY}-29),'YYYY-MM-DD') d1,
+                    to_char(COALESCE(%s::date,{TODAY}),'YYYY-MM-DD') d2""",
+                (d1, d2)
+            ).fetchone(),
+
+            totals=q(conn, "SELECT status,COUNT(*) n FROM l GROUP BY status"),
+
+            performed_totals=q(conn, """
+                SELECT performed,COUNT(*) n
+                FROM l
+                WHERE performed IS NOT NULL
+                GROUP BY performed
+            """),
+
+            anomaly_totals=q(conn, """
+                SELECT has_anomaly,COUNT(*) n
+                FROM l
+                WHERE has_anomaly IS NOT NULL
+                GROUP BY has_anomaly
+            """),
+
+            days=q(conn, """
+                SELECT to_char(work_date,'YYYY-MM-DD') k,
+                       performed,
+                       has_anomaly,
+                       COUNT(*) n
+                FROM l
+                GROUP BY 1,2,3
+                ORDER BY 1
+            """),
+
+            sites=q(conn, """
+                SELECT site k,performed,has_anomaly,COUNT(*) n
+                FROM l
+                GROUP BY 1,2,3
+            """),
+
+            types=q(conn, """
+                SELECT rtype k,performed,has_anomaly,COUNT(*) n
+                FROM l
+                GROUP BY 1,2,3
+            """),
+
+            agents=q(conn, """
+                SELECT
+                    COALESCE(u.matricule,u.username)||' · '||
+                    COALESCE(u.nom,'')||' '||COALESCE(u.prenom,'') k,
+                    l.performed,
+                    l.has_anomaly,
+                    COUNT(*) n
+                FROM l
+                JOIN users u ON u.id=l.user_id
+                GROUP BY 1,2,3
+            """),
+
+            consumables=q(conn, """
+                SELECT 'gel' k,gel v,COUNT(*) n
+                FROM l WHERE gel IS NOT NULL GROUP BY gel
+                UNION ALL
+                SELECT 'essuie',essuie,COUNT(*)
+                FROM l WHERE essuie IS NOT NULL GROUP BY essuie
+                UNION ALL
+                SELECT 'papier',papier,COUNT(*)
+                FROM l WHERE papier IS NOT NULL GROUP BY papier
+            """),
+
             cons_sites=cons_by(conn,"site"),
             cons_zones=cons_by(conn,"zone"),
             cons_floors=cons_by(conn,"floor"),
         )
+
     return jsonify(out)
+
 
 @app.get("/health")
 def health(): return {"status":"ok"}
