@@ -172,14 +172,41 @@ let outgoingRooms = [];
 let outgoingSearch = '';
 let outgoingSelected = null;
 
-async function outgoingView(){
-  if(!outgoingRooms.length){
-    try{
-      const r = await api('/api/outgoing-rooms');
+
+let outgoingLoading = false;
+let outgoingError = '';
+
+function loadOutgoingRooms(){
+  if(outgoingLoading) return;
+
+  outgoingLoading = true;
+  outgoingError = '';
+
+  api('/api/outgoing-rooms')
+    .then(r => {
       outgoingRooms = r.rooms || [];
-    }catch(err){
-      return `<section class="card"><p>${esc(err.message)}</p></section>`;
+    })
+    .catch(err => {
+      outgoingError = err.message;
+    })
+    .finally(() => {
+      outgoingLoading = false;
+      render();
+    });
+}
+
+function outgoingView(){
+  if(!outgoingRooms.length){
+    if(!outgoingLoading && !outgoingError){
+      loadOutgoingRooms();
     }
+
+    return `
+      <section class="card">
+        <h2>Chambres sortantes</h2>
+        <p>${outgoingError ? esc(outgoingError) : 'Chargement des chambres...'}</p>
+      </section>
+    `;
   }
 
   const q = fold(outgoingSearch);
@@ -214,6 +241,7 @@ async function outgoingView(){
     </section>
   `;
 }
+
 
 function workCard(r){
 const d=draft[r.id];
