@@ -49,44 +49,60 @@ def norm(s):
     return "".join(c for c in unicodedata.normalize("NFD", str(s or "")) if unicodedata.category(c) != "Mn").strip().upper()
 
 def consumables_for(room_type):
-    """Règles de consommables selon les familles de locaux GHNE."""
-    t = norm(room_type)
+    """Consommables selon les désignations exactes des familles GHNE."""
+    import unicodedata
 
-    # Aucun consommable
-    if any(k in t for k in (
-        "BUREAUX ET ASSIMILES",
-        "ENTREPOSAGE",
-        "LOCAUX VIDOIRS",
-        "ASCENSEURS",
-        "ESCALIERS"
-    )):
-        return []
+    t = unicodedata.normalize(
+        "NFKD", str(room_type or "")
+    ).encode("ascii", "ignore").decode("ascii").upper()
+    t = " ".join(t.split())
 
-    # Circulations Z1 : gel uniquement
-    if "CIRCULATIONS" in t:
+    gel_seul = {
+        "CIRCULATIONS Z1",
+    }
+
+    gel_essuie = {
+        "DETENTE Z2",
+        "RESTAURATION Z2",
+        "OFFICES ALIMENTAIRES Z2",
+        "CHAMBRES Z1 SANS SANITAIRE",
+        "CHAMBRES Z1 SANS SANITAIRES",
+        "CHAMBRES Z2 SANS SANITAIRE",
+        "CHAMBRES Z2 SANS SANITAIRES",
+        "CHAMBRES Z3 SANS SANITAIRE",
+        "CHAMBRES Z3 SANS SANITAIRES",
+        "CHAMBRES Z4 SANS SANITAIRE",
+        "CHAMBRES Z4 SANS SANITAIRES",
+        "LABORATOIRES Z2",
+        "LOCAUX DE SOINS Z1",
+        "LOCAUX DE SOINS Z2",
+        "LOCAUX DE SOINS Z3",
+        "LOCAUX DE SOINS Z4",
+        "VESTAIRES Z2",
+        "VESTIAIRES Z2",
+    }
+
+    gel_essuie_papier = {
+        "CHAMBRES Z1 AVEC SANITAIRE",
+        "CHAMBRES Z1 AVEC SANITAIRES",
+        "CHAMBRES Z2 AVEC SANITAIRE",
+        "CHAMBRES Z2 AVEC SANITAIRES",
+        "CHAMBRES Z3 AVEC SANITAIRE",
+        "CHAMBRES Z3 AVEC SANITAIRES",
+        "CHAMBRES Z4 AVEC SANITAIRE",
+        "CHAMBRES Z4 AVEC SANITAIRES",
+        "SANITAIRES Z2",
+        "SANITAIRES Z2 PAR PASSAGE SUPPLEMENTAIRE",
+    }
+
+    if t in gel_seul:
         return ["gel"]
 
-    # Chambres avec ou sans sanitaires
-    if "CHAMBRES" in t:
-        if "AVEC SANITAIRE" in t:
-            return ["gel", "papier", "essuie"]
-        if "SANS SANITAIRE" in t:
-            return ["gel", "essuie"]
-
-    # Sanitaires Z2 : trois consommables
-    if "SANITAIRES" in t:
-        return ["gel", "papier", "essuie"]
-
-    # Familles avec gel et essuie-mains
-    if any(k in t for k in (
-        "DETENTE",
-        "RESTAURATION",
-        "OFFICES ALIMENTAIRES",
-        "LABORATOIRES",
-        "LOCAUX DE SOINS",
-        "VESTIAIRES"
-    )):
+    if t in gel_essuie:
         return ["gel", "essuie"]
+
+    if t in gel_essuie_papier:
+        return ["gel", "essuie", "papier"]
 
     return []
 
