@@ -1353,7 +1353,7 @@ def save_outgoing_room():
             LEFT JOIN areas a ON a.id = r.area_id
             WHERE r.id = %s
               AND r.active = TRUE
-              AND LOWER(COALESCE(r.room_type, '')) LIKE '%chambre%'
+              AND LOWER(COALESCE(r.room_type, '')) LIKE '%%chambre%%'
         """, (room_id,)).fetchone()
 
         if not room:
