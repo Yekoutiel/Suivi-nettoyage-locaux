@@ -298,6 +298,7 @@ function profileView(){return `${user.must_change?'<div class="notice">Pour votr
 /* ---------------------------------------------------------------- Accès (admin) */
 function accessView(){if(!isAdmin())return '<div class="card">Accès réservé aux administrateurs.</div>';let tabs=[['agents','Agents'],['profiles','Profils & codes'],['zones','Sites & zones'],['rooms','Locaux'],['assign','Affectations'],['imports','Imports / exports']];return `<div class="tabs">${tabs.map(([k,v])=>`<button data-tab="${k}" class="${tab===k?'active':''}">${v}</button>`).join('')}</div>${({agents:agentsView,profiles:profilesView,zones:zonesView,rooms:roomsAdminView,assign:assignView,imports:importsView})[tab]()}`}
 
+
 function agentsView(){
 return `<div class="split">
 <section class="card">
@@ -323,11 +324,14 @@ return `<div class="split">
 <p>Cliquez sur un agent pour voir ses zones et locaux.</p>
 <input type="search" id="searchAgents" placeholder="Rechercher par nom, prénom ou matricule...">
 <div class="list" id="agentsList">
-${data.agents.map(a=>`<button class="item secondary" data-agent="${a.id}" type="button">
+${data.agents.map(a=>`<div class="item" data-agent-row="${a.id}">
+<button class="secondary" data-agent="${a.id}" type="button" style="flex:1;text-align:left">
 <span><b>${esc(a.matricule||a.username)} · ${esc(a.nom||'')} ${esc(a.prenom||'')}</b>
 <small>${esc(a.email||'Sans mail')} · ${esc(a.telephone||'Sans téléphone')}${a.active?'':' · compte désactivé'}</small></span>
 <span>Voir la fiche →</span>
-</button>`).join('')||'<p>Aucun agent.</p>'}
+</button>
+<button type="button" class="danger" data-delete-agent-row="${a.id}">Supprimer</button>
+</div>`).join('')||'<p>Aucun agent.</p>'}
 </div>
 </section>
 <section id="agentDetails"></section>`;
@@ -352,6 +356,7 @@ async function submit(e,path,after){e.preventDefault();let f=e.currentTarget;try
 async function del(path,msg,ok){if(!confirm(msg))return;try{await api(path,'DELETE');note(ok);await refresh()}catch(err){note(err.message,true)}}
 
 
+
 function detailAgent(id,target){
 let a=data.agents.find(x=>String(x.id)===String(id));
 if(!a)return;
@@ -370,26 +375,14 @@ if(!dest)return;
 dest.innerHTML=`<div class="card">
 <h2>${esc(a.nom||'')} ${esc(a.prenom||'')} · ${esc(a.matricule||a.username)}</h2>
 <p>${esc(a.email||'Sans mail')} · ${esc(a.telephone||'Sans téléphone')} · ${assignments.length} locaux affectés</p>
-
-<button type="button" class="danger" data-unassign-all="${a.id}" ${assignments.length===0?'disabled':''}>Supprimer toutes les affectations</button>
-<button type="button" class="danger" data-delete-agent="${a.id}">Supprimer l'agent</button>
-
-${Object.entries(groups).map(([key,items])=>`<h3>${esc(key)} (${items.length})</h3>
-<div class="list">${items.map(x=>`<div class="item">
-<span>${esc(x.code)} · ${esc(x.room_type||'')} <small>${esc(loc({building:x.building,floor:x.floor}))}</small></span>
-<button type="button" class="danger" data-unassign="${x.id}">Retirer</button>
-</div>`).join('')}</div>`).join('')||'<p>Aucune affectation.</p>'}
-
+${Object.entries(groups).map(([key,items])=>`<h3>${esc(key)} (${items.length})</h3><div class="list">${items.map(x=>`<div class="item"><span>${esc(x.code)} · ${esc(x.room_type||'')} <small>${esc(loc({building:x.building,floor:x.floor}))}</small></span><button type="button" class="danger" data-unassign="${x.id}">Retirer</button></div>`).join('')}</div>`).join('')||'<p>Aucune affectation.</p>'}
 <h3>Modifier la fiche</h3>
 <form id="editAgent" class="form">
 <label>Nom<input name="nom" value="${esc(a.nom)}" required></label>
 <label>Prénom<input name="prenom" value="${esc(a.prenom)}" required></label>
 <label>Téléphone<input name="telephone" value="${esc(a.telephone)}"></label>
 <label>Mail<input name="email" type="email" value="${esc(a.email)}"></label>
-<label>Compte actif<select name="active">
-<option value="true" ${a.active?'selected':''}>Oui</option>
-<option value="false" ${!a.active?'selected':''}>Non</option>
-</select></label>
+<label>Compte actif<select name="active"><option value="true" ${a.active?'selected':''}>Oui</option><option value="false" ${!a.active?'selected':''}>Non</option></select></label>
 <button>Enregistrer les modifications</button>
 </form>
 </div>`;
@@ -404,38 +397,12 @@ try{
 await api('/api/admin/agents/'+id,'PATCH',v);
 note('Fiche mise à jour');
 await refresh();
-}catch(err){
-note(err.message,true);
-}
+}catch(err){note(err.message,true)}
 };
 
 dest.querySelectorAll('[data-unassign]').forEach(b=>
 b.onclick=()=>del('/api/admin/assignments/'+b.dataset.unassign,'Retirer ce local de l\'agent ?','Affectation retirée.')
 );
-
-dest.querySelector('[data-unassign-all]').onclick=async()=>{
-if(!assignments.length)return;
-if(!confirm(`Supprimer les ${assignments.length} affectations de cet agent ?`))return;
-try{
-const v=await api('/api/admin/agents/'+id+'/assignments','DELETE');
-note(`${v.deleted} affectation(s) supprimée(s).`);
-await refresh();
-}catch(err){
-note(err.message,true);
-}
-};
-
-dest.querySelector('[data-delete-agent]').onclick=async()=>{
-if(!confirm(`Supprimer définitivement le compte de ${a.nom} ${a.prenom} ? Les affectations seront supprimées, mais l'historique des interventions sera conservé.`))return;
-try{
-await api('/api/admin/agents/'+id,'DELETE');
-note('Agent supprimé. Historique conservé.');
-dest.innerHTML='';
-await refresh();
-}catch(err){
-note(err.message,true);
-}
-};
 }
 
 function bindAdmin(){let el;
@@ -457,45 +424,176 @@ let ds=$('#delSite');if(ds){const box=$('#delRooms');const draw=()=>{const q=fol
 // imports
 for(let [id,path,result] of [['importAgents','/api/admin/import/agents','agentResult'],['importRooms','/api/admin/import/rooms','roomResult'],['importAssignments','/api/admin/import/assignments','assignResult']]){let f=$('#'+id);if(f)f.onsubmit=async e=>{e.preventDefault();try{let r=await api(path,'POST',new FormData(f));let msg=`Lignes importées : ${r.imported??0}.${r.rooms!==undefined?' Locaux affectés : '+r.rooms+'.':''} ${r.total_errors||0} erreur(s).\n${(r.errors||[]).slice(0,10).join('\n')}`;if(id==='importAgents'&&r.created?.length){downloadCreated(r.created);msg+='\nFichier des matricules et codes provisoires téléchargé : conservez-le en lieu sûr.'}note(msg,!!r.total_errors);await refresh();tab='imports';render();$('#'+result).classList.remove('hidden');$('#'+result).textContent=msg}catch(err){note(err.message,true)}}}}
 
-function bind(){bindAdmin();
-$$('[data-go]').forEach(b=>b.onclick=()=>setPage(b.dataset.go));$$('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;render()});
-{const a=$('#sitePick');if(a)a.onchange=()=>{site=a.value;zone='';render()};const b=$('#zonePick');if(b)b.onchange=()=>{zone=b.value;render()}}
-const keepFocus=(id,fn)=>{let e=$('#'+id);if(e)e.oninput=()=>{fn(e.value);let pos=e.selectionStart;render();let n=$('#'+id);n.focus();n.setSelectionRange(pos,pos)}};
-keepFocus('roomSearch',v=>search=v);keepFocus('workSearch',v=>workSearch=v);
 
+function bind(){bindAdmin();
+
+$$('[data-go]').forEach(b=>b.onclick=()=>setPage(b.dataset.go));
+$$('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;render()});
+
+{
+const a=$('#sitePick');
+if(a)a.onchange=()=>{site=a.value;zone='';render()};
+const b=$('#zonePick');
+if(b)b.onchange=()=>{zone=b.value;render()};
+}
+
+const keepFocus=(id,fn)=>{
+let e=$('#'+id);
+if(e)e.oninput=()=>{
+fn(e.value);
+let pos=e.selectionStart;
+render();
+let n=$('#'+id);
+n.focus();
+n.setSelectionRange(pos,pos);
+};
+};
+
+keepFocus('roomSearch',v=>search=v);
+keepFocus('workSearch',v=>workSearch=v);
+
+// Recherche des agents
 {
 const s=$('#searchAgents');
 if(s)s.oninput=()=>{
 const q=s.value.toLowerCase().trim();
-$$('[data-agent]').forEach(b=>{
+$$('[data-agent-row]').forEach(b=>{
 b.style.display=b.textContent.toLowerCase().includes(q)?'':'none';
 });
 };
 }
 
-{const rs=$('#roomSite');if(rs)rs.onchange=()=>{$('#roomZone').innerHTML='<option value="">Sans zone</option>'+opt(data.areas.filter(a=>String(a.site_id)===rs.value))}}
-for(let [id,path] of [['addAgent','/api/admin/agents'],['addSite','/api/admin/sites'],['addZone','/api/admin/areas'],['addRoom','/api/admin/rooms']]){const f=$('#'+id);if(f)f.onsubmit=e=>submit(e,path)}
+// Désactivation d'un agent depuis sa ligne
+$$('[data-delete-agent-row]').forEach(b=>{
+b.onclick=async()=>{
+const id=b.dataset.deleteAgentRow;
+const a=data.agents.find(x=>String(x.id)===String(id));
+if(!a)return;
+
+if(!confirm(`Désactiver le compte de ${a.nom} ${a.prenom} ? Les affectations seront supprimées et l'historique conservé.`))return;
+
+try{
+await api('/api/admin/agents/'+id,'DELETE');
+note('Agent désactivé. Historique conservé.');
+await refresh();
+}catch(err){
+note(err.message,true);
+}
+};
+});
+
+{
+const rs=$('#roomSite');
+if(rs)rs.onchange=()=>{
+$('#roomZone').innerHTML='<option value="">Sans zone</option>'+opt(data.areas.filter(a=>String(a.site_id)===rs.value));
+};
+}
+
+for(let [id,path] of [
+['addAgent','/api/admin/agents'],
+['addSite','/api/admin/sites'],
+['addZone','/api/admin/areas'],
+['addRoom','/api/admin/rooms']
+]){
+const f=$('#'+id);
+if(f)f.onsubmit=e=>submit(e,path);
+}
+
 // vue d'ensemble
-$$('[data-dash]').forEach(b=>b.onclick=()=>{dashSel=dashSel===b.dataset.dash?'':b.dataset.dash;render()});if(page==='dashboard'&&dashSel)loadDetail();
+$$('[data-dash]').forEach(b=>b.onclick=()=>{
+dashSel=dashSel===b.dataset.dash?'':b.dataset.dash;
+render();
+});
+if(page==='dashboard'&&dashSel)loadDetail();
+
 // interventions
-$$('[data-pick]').forEach(b=>b.onclick=()=>{const [id,s]=b.dataset.pick.split(':');pick(id,s)});
-$$('[data-cc]').forEach(b=>b.onclick=()=>{const [id,k,v]=b.dataset.cc.split(':');const c=draft[id].cons[k]??={};c.changed=v==='1';if(c.changed){delete c.reason;delete c.note}render()});
-$$('[data-cr]').forEach(b=>b.onclick=()=>{const [id,k,v]=b.dataset.cr.split(':');draft[id].cons[k].reason=v;render()});
-$$('[data-cn]').forEach(i=>i.oninput=()=>{const [id,k]=i.dataset.cn.split(':');draft[id].cons[k].note=i.value});
-$$('[data-cm]').forEach(i=>i.oninput=()=>{draft[i.dataset.cm].comment=i.value});
+$$('[data-pick]').forEach(b=>b.onclick=()=>{
+const [id,s]=b.dataset.pick.split(':');
+pick(id,s);
+});
+
+$$('[data-cc]').forEach(b=>b.onclick=()=>{
+const [id,k,v]=b.dataset.cc.split(':');
+const c=draft[id].cons[k]??={};
+c.changed=v==='1';
+if(c.changed){
+delete c.reason;
+delete c.note;
+}
+render();
+});
+
+$$('[data-cr]').forEach(b=>b.onclick=()=>{
+const [id,k,v]=b.dataset.cr.split(':');
+draft[id].cons[k].reason=v;
+render();
+});
+
+$$('[data-cn]').forEach(i=>i.oninput=()=>{
+const [id,k]=i.dataset.cn.split(':');
+draft[id].cons[k].note=i.value;
+});
+
+$$('[data-cm]').forEach(i=>i.oninput=()=>{
+draft[i.dataset.cm].comment=i.value;
+});
+
 $$('[data-photo]').forEach(i=>i.onchange=()=>{
 if(i.files&&i.files[0]){
 draft[i.dataset.photo].photo=i.files[0];
 }
 });
+
 $$('[data-submit]').forEach(b=>b.onclick=()=>submitWork(b.dataset.submit));
-$$('[data-cancel]').forEach(b=>b.onclick=()=>{delete draft[b.dataset.cancel];render()});
+
+$$('[data-cancel]').forEach(b=>b.onclick=()=>{
+delete draft[b.dataset.cancel];
+render();
+});
+
 // historique
-if($('#histBox')){$('#histSearch').oninput=e=>{hist.q=e.target.value;drawHistory()};$('#histFrom').onchange=e=>{hist.from=e.target.value;loadHistory()};$('#histTo').onchange=e=>{hist.to=e.target.value;loadHistory()};$('#loadHistory').onclick=loadHistory;$('#exportHistory').onclick=exportHistory;if(hist.loaded)drawHistory();else loadHistory()}
+if($('#histBox')){
+$('#histSearch').oninput=e=>{hist.q=e.target.value;drawHistory()};
+$('#histFrom').onchange=e=>{hist.from=e.target.value;loadHistory()};
+$('#histTo').onchange=e=>{hist.to=e.target.value;loadHistory()};
+$('#loadHistory').onclick=loadHistory;
+$('#exportHistory').onclick=exportHistory;
+if(hist.loaded)drawHistory();
+else loadHistory();
+}
+
 // statistiques
-if($('#statsBody')){$('#stFrom').onchange=e=>statsRange.from=e.target.value;$('#stTo').onchange=e=>statsRange.to=e.target.value;$('#stGo').onclick=loadStats;loadStats()}
+if($('#statsBody')){
+$('#stFrom').onchange=e=>statsRange.from=e.target.value;
+$('#stTo').onchange=e=>statsRange.to=e.target.value;
+$('#stGo').onclick=loadStats;
+loadStats();
+}
+
 // mon compte
-{const pw=$('#pwdForm');if(pw)pw.onsubmit=async e=>{e.preventDefault();const v=Object.fromEntries(new FormData(pw));if(v.new!==v.again){note('Les deux codes ne sont pas identiques.',true);return}try{await api('/api/me/password','POST',{current:v.current,new:v.new});note('Votre code a été enregistré.');user=(await api('/api/me')).user;page='dashboard';$$('.nav[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));await refresh()}catch(err){note(err.message,true)}}}}
+{
+const pw=$('#pwdForm');
+if(pw)pw.onsubmit=async e=>{
+e.preventDefault();
+const v=Object.fromEntries(new FormData(pw));
+if(v.new!==v.again){
+note('Les deux codes ne sont pas identiques.',true);
+return;
+}
+try{
+await api('/api/me/password','POST',{current:v.current,new:v.new});
+note('Votre code a été enregistré.');
+user=(await api('/api/me')).user;
+page='dashboard';
+$$('.nav[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));
+await refresh();
+}catch(err){
+note(err.message,true);
+}
+};
+}
+
+}
 
 /* ---------------------------------------------------------------- Connexion */
 function loginMode(m){['loginForm','forgotForm','resetForm'].forEach(id=>$('#'+id).classList.toggle('hidden',id!==m));$('#loginMsg').classList.add('hidden')}
