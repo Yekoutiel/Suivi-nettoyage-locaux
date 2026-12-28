@@ -209,10 +209,11 @@ function outgoingView(){
     `;
   }
 
-  const q = fold(outgoingSearch);
-  const results = outgoingRooms.filter(r =>
-    !q || fold(String(r.code)).includes(q)
-  );
+const q = fold(outgoingSearch);
+const results = outgoingRooms.filter(r =>
+  fold(String(r.room_type || '')).includes('chambre') &&
+  (!q || fold(String(r.code)).includes(q))
+);
 
   return `
     <section class="card">
@@ -384,14 +385,24 @@ if(outgoingInput){
   };
 }
 
+
 $$('[data-outgoing-room]').forEach(b=>{
   b.onclick = ()=>{
+    const id = String(b.dataset.outgoingRoom);
+
     outgoingSelected = outgoingRooms.find(
-      r => String(r.id) === b.dataset.outgoingRoom
+      r => String(r.id) === id
     );
+
+    if(!outgoingSelected){
+      note('Impossible de retrouver cette chambre.', true);
+      return;
+    }
+
     render();
   };
 });
+
 
 const saveOutgoing = $('#saveOutgoing');
 if(saveOutgoing){
